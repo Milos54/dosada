@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DOSADA · Boka Bay Traffic Disruptor</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💥</text></svg>" />
+    <style>
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1620; font-family: ui-rounded, 'Segoe UI', system-ui, sans-serif; color: #fff; user-select: none; }
+      #app canvas { display: block; }
+      .hud { position: fixed; pointer-events: none; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.6); }
+      #tl { top: 18px; left: 22px; }
+      #score { font-size: 44px; font-weight: 900; letter-spacing: 1px; line-height: 1; }
+      #combo { font-size: 20px; font-weight: 800; color: #fbbf24; height: 26px; }
+      #disrupt { font-size: 14px; opacity: 0.9; margin-top: 2px; }
+      #disruptbar { width: 220px; height: 6px; background: rgba(255,255,255,.15); border-radius: 3px; margin-top: 5px; overflow: hidden; }
+      #disruptbar > div { height: 100%; width: 0%; background: linear-gradient(90deg, #f59e0b, #ef4444); transition: width .3s; }
+      #tc { top: 16px; left: 50%; transform: translateX(-50%); text-align: center; }
+      #target { display: inline-flex; align-items: center; gap: 10px; background: rgba(8,14,22,.5); padding: 7px 14px 7px 10px; border-radius: 999px; font-size: 15px; }
+      #arrow { display: inline-block; width: 26px; height: 26px; line-height: 26px; text-align: center; font-size: 20px; color: #f87171; transition: transform .1s linear; }
+      #tr { top: 16px; right: 20px; text-align: right; }
+      #feed { display: inline-flex; align-items: center; gap: 8px; background: rgba(8,14,22,.5); padding: 6px 12px; border-radius: 999px; font-size: 13px; }
+      #feed .dot { width: 9px; height: 9px; border-radius: 50%; background: #fbbf24; }
+      #feed.live .dot { background: #4ade80; box-shadow: 0 0 8px #4ade80; animation: pulse 1.4s infinite; }
+      @keyframes pulse { 50% { opacity: .35; } }
+      #heat { font-size: 26px; letter-spacing: 3px; margin-top: 6px; color: rgba(255,255,255,.25); }
+      #heat b { color: #60a5fa; text-shadow: 0 0 10px #3b82f6; font-weight: normal; }
+      #bl { bottom: 22px; left: 22px; width: 260px; }
+      .bar { height: 12px; background: rgba(255,255,255,.15); border-radius: 6px; overflow: hidden; margin: 4px 0 10px; }
+      .bar > div { height: 100%; border-radius: 6px; transition: width .1s; }
+      #hp > div { background: linear-gradient(90deg, #ef4444, #f97316); }
+      #bo > div { background: linear-gradient(90deg, #22d3ee, #3b82f6); }
+      .lbl { font-size: 12px; letter-spacing: 2px; opacity: .8; font-weight: 700; }
+      #speedo { font-size: 46px; font-weight: 900; line-height: 1; margin-bottom: 10px; font-variant-numeric: tabular-nums; transition: color .2s; }
+      #speedo small { font-size: 15px; font-weight: 700; margin-left: 6px; opacity: .75; }
+      #speedo.fast { color: #67e8f9; text-shadow: 0 0 18px rgba(34,211,238,.8); }
+      #mousehint { bottom: 22px; left: 50%; transform: translateX(-50%); background: rgba(8,14,22,.6); padding: 8px 16px; border-radius: 999px; font-size: 14px; }
+      #ammo { display: flex; gap: 6px; margin-top: 4px; align-items: center; }
+      #ammo i { width: 12px; height: 28px; border-radius: 6px 6px 2px 2px; background: #fbbf24; box-shadow: 0 0 6px rgba(251,191,36,.6); }
+      #ammo i.e { background: rgba(255,255,255,.15); box-shadow: none; }
+      #ammo span { font-size: 13px; margin-left: 8px; color: #fbbf24; }
+      #minimap { bottom: 20px; right: 20px; width: 230px; height: 230px; border-radius: 50%; border: 3px solid rgba(255,255,255,.7); box-shadow: 0 6px 24px rgba(0,0,0,.5); }
+      #msgs { top: 110px; left: 50%; transform: translateX(-50%); width: 640px; text-align: center; }
+      #msgs div { margin: 6px auto; padding: 8px 14px; background: rgba(8,14,22,.55); border-radius: 10px; font-size: 16px; width: fit-content; max-width: 640px; animation: fadein .25s; transition: opacity .6s; }
+      #msgs div.big { font-size: 22px; font-weight: 800; color: #fbbf24; }
+      #msgs div.warn { color: #93c5fd; }
+      #msgs div.live { color: #86efac; }
+      @keyframes fadein { from { transform: translateY(-8px); opacity: 0; } }
+      #cross { top: 50%; left: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px; border: 2px solid rgba(255,255,255,.45); border-radius: 50%; display: none; }
+      #hurt { inset: 0; box-shadow: inset 0 0 160px rgba(220, 30, 30, 0.85); opacity: 0; transition: opacity .15s; }
+      .overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: radial-gradient(ellipse at center, rgba(5,12,20,.55), rgba(5,12,20,.88)); z-index: 10; }
+      .card { max-width: 620px; padding: 34px 40px; text-align: center; }
+      h1 { font-size: 76px; margin: 0; letter-spacing: 6px; font-weight: 900; background: linear-gradient(180deg, #fde68a, #f97316 60%, #dc2626); -webkit-background-clip: text; background-clip: text; color: transparent; filter: drop-shadow(0 4px 18px rgba(249,115,22,.35)); }
+      .sub { font-size: 17px; opacity: .85; margin: 6px 0 22px; }
+      .keys { display: grid; grid-template-columns: auto 1fr; gap: 7px 16px; text-align: left; margin: 0 auto 22px; width: fit-content; font-size: 15px; }
+      kbd { background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.25); border-bottom-width: 3px; border-radius: 6px; padding: 1px 8px; font-family: inherit; font-size: 13px; }
+      .go { display: inline-block; font-size: 20px; font-weight: 800; padding: 12px 34px; border-radius: 999px; background: #f97316; color: #fff; pointer-events: auto; cursor: pointer; border: 0; box-shadow: 0 6px 24px rgba(249,115,22,.45); }
+      .go:hover { background: #fb923c; }
+      .small { font-size: 13px; opacity: .65; margin-top: 18px; line-height: 1.5; }
+      #loadtxt { font-size: 18px; opacity: .9; }
+      .hidden { display: none !important; }
+      #attrib { position: fixed; bottom: 4px; left: 50%; transform: translateX(-50%); font-size: 11px; opacity: .55; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <div class="hud" id="hurt"></div>
+    <div class="hud" id="tl">
+      <div id="score">0</div>
+      <div id="combo"></div>
+      <div id="disrupt">Traffic disrupted: 0%</div>
+      <div id="disruptbar"><div></div></div>
+    </div>
+    <div class="hud" id="tc"><div id="target"><span id="arrow">▲</span><span id="tname">Scanning the bay…</span></div></div>
+    <div class="hud" id="tr">
+      <div id="feed"><span class="dot"></span><span id="feedtxt">Connecting…</span></div>
+      <div id="heat">★★★★★</div>
+    </div>
+    <div class="hud" id="bl">
+      <div id="speedo"><span id="kmh">0</span><small>km/h</small></div>
+      <div class="lbl">HEALTH</div>
+      <div class="bar" id="hp"><div style="width: 100%"></div></div>
+      <div class="lbl">BOOST</div>
+      <div class="bar" id="bo"><div style="width: 100%"></div></div>
+      <div class="lbl">ROCKETS</div>
+      <div id="ammo"></div>
+    </div>
+    <canvas class="hud" id="minimap" width="230" height="230"></canvas>
+    <div class="hud" id="msgs"></div>
+    <div class="hud" id="cross"></div>
+    <div class="hud hidden" id="mousehint">🖱 Click to look &amp; aim with the mouse · Esc releases it</div>
+    <div id="attrib">Coastline © OpenStreetMap contributors · Vessel data: AIS Trail</div>
+
+    <div class="overlay" id="loading"><div class="card"><h1>DOSADA</h1><div id="loadtxt">Loading the Boka coastline…</div></div></div>
+
+    <div class="overlay hidden" id="start">
+      <div class="card">
+        <h1>DOSADA</h1>
+        <div class="sub">Boka Bay traffic is boring. Jet-surf in with a short-range bazooka and fix that.</div>
+        <div class="keys">
+          <span><kbd>W</kbd> <kbd>S</kbd></span><span>throttle / brake</span>
+          <span><kbd>A</kbd> <kbd>D</kbd></span><span>carve</span>
+          <span><kbd>Shift</kbd></span><span>BOOST (up to ~400 km/h)</span>
+          <span>Mouse</span><span>look around &amp; aim · <kbd>C</kbd> recenter · <kbd>Esc</kbd> release</span>
+          <span><kbd>Space</kbd> / <kbd>Click</kbd></span><span>bazooka (range ~150 m, get close)</span>
+          <span><kbd>M</kbd></span><span>mute</span>
+        </div>
+        <button class="go" id="gobtn">PADDLE OUT</button>
+        <div class="small" id="startfeed"></div>
+      </div>
+    </div>
+
+    <div class="overlay hidden" id="over">
+      <div class="card">
+        <h1 style="font-size: 60px">WASHED UP</h1>
+        <div class="sub" id="overtxt"></div>
+        <button class="go" id="againbtn">AGAIN (R)</button>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
