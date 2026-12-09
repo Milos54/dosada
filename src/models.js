@@ -276,17 +276,23 @@ export function makeRocket() {
 }
 
 // --------------------------------------------------------------------- labels
-export function makeLabel(title, sub, accent = '#4ade80') {
+export function makeLabel(title, sub, accent = '#4ade80', hp = null) {
   const c = document.createElement('canvas');
   const ctx = c.getContext('2d');
   const f1 = 'bold 30px system-ui, sans-serif',
     f2 = '22px system-ui, sans-serif';
+  const segs = 5,
+    segW = 11,
+    segH = 16,
+    segGap = 3;
+  const barsW = hp ? segs * segW + (segs - 1) * segGap : 0;
   ctx.font = f1;
   const w1 = ctx.measureText(title).width;
   ctx.font = f2;
   const w2 = sub ? ctx.measureText(sub).width : 0;
-  const W = Math.ceil(Math.max(w1, w2) + 32),
-    Hh = sub ? 78 : 48;
+  const subRow = w2 + (hp && sub ? 12 : 0) + barsW;
+  const W = Math.ceil(Math.max(w1, subRow) + 32),
+    Hh = sub || hp ? 78 : 48;
   c.width = W;
   c.height = Hh;
   ctx.fillStyle = 'rgba(8,14,22,0.62)';
@@ -302,6 +308,17 @@ export function makeLabel(title, sub, accent = '#4ade80') {
     ctx.font = f2;
     ctx.fillStyle = accent;
     ctx.fillText(sub, 16, 64);
+  }
+  if (hp) {
+    let bx = 16 + (sub ? w2 + 12 : 0);
+    const by = 48;
+    for (let i = 0; i < segs; i++) {
+      ctx.fillStyle = i < hp.filled ? hp.color : 'rgba(255,255,255,0.22)';
+      ctx.beginPath();
+      ctx.roundRect(bx, by, segW, segH, 3);
+      ctx.fill();
+      bx += segW + segGap;
+    }
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
