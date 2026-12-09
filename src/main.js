@@ -290,7 +290,11 @@ function updateRockets(dt) {
     const hit = boats.hitTest(r.pos.x, r.pos.y, r.pos.z, 1.8);
     const camD = camera.position.distanceTo(r.pos);
     if (hit) {
-      onKill(hit, camD);
+      if (boats.hurt(hit.b, hit.direct)) onKill(hit.b, camD);
+      else {
+        fx.explosion(r.pos.x, Math.max(0.4, r.pos.y), r.pos.z, 0.4, camD);
+        audio.boom(0.35, camD);
+      }
       done = true;
     } else if (r.pos.y < world.heightAt(r.pos.x, r.pos.z) && !world.isWater(r.pos.x, r.pos.z)) {
       fx.explosion(r.pos.x, r.pos.y, r.pos.z, 0.5, camD);

@@ -49,6 +49,16 @@ export function classify(v) {
   return 'yacht';
 }
 
+// Direct hits needed to sink a hull, from its length in metres.
+// Health is stored in thirds so a graze is exactly 2/3 of a direct hit.
+export function hitsForLength(len) {
+  if (len < 15) return 1;
+  if (len <= 50) return 2;
+  if (len < 100) return 3;
+  if (len <= 200) return 4;
+  return 5;
+}
+
 let simId = 0;
 export class Boat {
   constructor(o) {
@@ -56,6 +66,8 @@ export class Boat {
     const d = DIMS[o.kind];
     this.len = o.len || d[0] * rand(0.85, 1.15);
     this.beam = o.beam || Math.max(1.5, d[1] * (this.len / d[0]));
+    this.maxHp = hitsForLength(this.len) * 3;
+    this.hp = this.maxHp;
     const { group, top, lights } = makeBoatMesh(o.kind, this.len, this.beam);
     this.mesh = group;
     this.top = top;
@@ -79,6 +91,20 @@ export class Boat {
   }
   get typeLabel() {
     return LABELS[this.kind];
+  }
+  get hpRatio() {
+    return this.maxHp ? this.hp / this.maxHp : 0;
+  }
+  // Five segments. A sliver of health still lights the last one.
+  get hpBars() {
+    if (this.hp <= 0) return 0;
+    return Math.ceil((this.hp * 5) / this.maxHp);
+  }
+  get hpColor() {
+    const p = this.hpRatio;
+    if (p < 0.21) return '#ef4444';
+    if (p < 0.5) return '#f97316';
+    return '#4ade80';
   }
 }
 
@@ -280,14 +306,14 @@ export class BoatManager {
       return;
     }
     const ageTxt = b.live ? (b.age > 600 ? `AIS · last seen ${Math.round(b.age / 60)} min ago` : 'LIVE AIS') : b.kind === 'police' ? 'Harbour police' : 'simulated';
-    const key = b.name + '|' + ageTxt + '|' + b.alive;
+    const key = b.name + '|' + ageTxt + '|' + b.alive + '|' + b.hp;
     if (key !== b.labelKey) {
       if (b.label) {
         b.mesh.remove(b.label);
         b.label.userData.dispose();
       }
       const accent = !b.alive ? '#f87171' : b.live ? '#4ade80' : b.kind === 'police' ? '#60a5fa' : '#fbbf24';
-      b.label = makeLabel(b.alive ? b.name : `${b.name} (sunk)`, ageTxt, accent);
+      b.label = makeLabel(b.alive ? b.name : `${b.name} (sunk)`, ageTxt, accent, { filled: b.hpBars, color: b.hpColor });
       b.label.position.set(0, b.top + 3, 0);
       b.mesh.add(b.label);
       b.labelKey = key;
@@ -425,9 +451,19 @@ export class BoatManager {
         fz = -Math.cos(b.h);
       const lf = dx * fx + dz * fz,
         lr = dx * -fz + dz * fx;
-      if (Math.abs(lf) < b.len / 2 + pad && Math.abs(lr) < b.beam / 2 + pad && y < b.top + 2) return b;
+      if (Math.abs(lf) < b.len / 2 + pad && Math.abs(lr) < b.beam / 2 + pad && y < b.top + 2) {
+        // middle 30% of the length, measured from midships
+        return { b, direct: Math.abs(lf) <= b.len * 0.15 + 1e-4 };
+      }
     }
     return null;
+  }
+
+  // A direct hit removes one full hit of health. Anywhere else on the hull removes 2/3 of that.
+  hurt(b, direct) {
+    if (!b.alive) return false;
+    b.hp = Math.max(0, b.hp - (direct ? 3 : 2));
+    return b.hp <= 0;
   }
 
   kill(b, camDist) {
