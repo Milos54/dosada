@@ -2,12 +2,14 @@
 // - serves the game (Vite middleware in dev, ./dist in --prod)
 // - GET /api/coastline : real Boka Bay coastline from OpenStreetMap (Overpass), cached to ./cache
 // - WS  /ais           : live vessel positions relayed from aisstream.io (needs AISSTREAM_API_KEY)
+// - WS  /game          : shared bay. Clients send inputs; the server ticks at 20 Hz.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { startAisTrail } from './aistrail.js';
+import { createGame } from './src/sim/game.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 loadDotEnv(path.join(__dirname, '.env'));
@@ -271,7 +273,8 @@ const server = http.createServer(async (req, res) => {
         if (!Array.isArray(c.ways) || !c.ways.length || !c.ways.every((w) => Array.isArray(w) && w.every((p) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))))
           throw new Error('bad shape');
         fs.writeFileSync(path.join(CACHE, 'coastline.json'), JSON.stringify({ source: 'OpenStreetMap contributors (ODbL)', fetched: new Date().toISOString(), ways: c.ways }));
-        coastPromise = null;
+        coastPromise = Promise.resolve({ source: 'OpenStreetMap contributors (ODbL)', ways: c.ways });
+        game.setWays(c.ways);
         console.log(`[coast] cached ${c.ways.length} coastline ways sent by the browser`);
         json(res, 200, { ok: true });
       } catch (e) {
@@ -304,9 +307,14 @@ if (!PROD) {
 }
 
 const wss = new WebSocketServer({ noServer: true });
+const gameWss = new WebSocketServer({ noServer: true });
+const game = createGame(vesselList);
 server.on('upgrade', (req, socket, head) => {
-  if ((req.url || '').split('?')[0] === '/ais') {
+  const pathName = (req.url || '').split('?')[0];
+  if (pathName === '/ais') {
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws));
+  } else if (pathName === '/game') {
+    gameWss.handleUpgrade(req, socket, head, (ws) => game.addClient(ws));
   }
 });
 wss.on('connection', (ws) => {
@@ -325,6 +333,9 @@ setInterval(() => {
   broadcastStatus();
 }, 2000);
 setInterval(saveSnapshot, 60000);
+// 20 Hz. Always step 50ms so the browser, which ticks the same way, stays lined up.
+setInterval(() => game.tick(Date.now()), 50);
+bootBay();
 
 loadSnapshot();
 connectAis();
@@ -334,6 +345,42 @@ server.listen(PORT, () => {
 });
 
 // ---------------------------------------------------------------- helpers
+function vesselList() {
+  const now = Date.now();
+  const list = [];
+  for (const v of vessels.values()) {
+    if (!v.posT || v.lat == null || v.lon == null) continue;
+    if (now - v.posT > KEEP_MS) continue;
+    list.push({
+      mmsi: v.mmsi,
+      name: v.name,
+      lat: v.lat,
+      lon: v.lon,
+      sog: v.sog,
+      cog: v.cog,
+      heading: v.heading,
+      shipType: v.shipType,
+      len: v.len,
+      beam: v.beam,
+      age: Math.round((now - v.posT) / 1000),
+    });
+  }
+  return list;
+}
+function bootBay() {
+  const pending = getCoastline()
+    .then((c) => {
+      game.setWays(c.ways);
+      return c;
+    })
+    .catch((e) => {
+      console.warn('[game] coastline failed, using the fallback bay:', e.message);
+      game.setWays(null);
+      if (coastPromise === pending) coastPromise = null;
+      throw e;
+    });
+  coastPromise = pending;
+}
 function json(res, code, obj) {
   res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(obj));

@@ -55,6 +55,11 @@
       .sub { font-size: 17px; opacity: .85; margin: 6px 0 22px; }
       .keys { display: grid; grid-template-columns: auto 1fr; gap: 7px 16px; text-align: left; margin: 0 auto 22px; width: fit-content; font-size: 15px; }
       kbd { background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.25); border-bottom-width: 3px; border-radius: 6px; padding: 1px 8px; font-family: inherit; font-size: 13px; }
+      .pname { pointer-events: auto; user-select: text; display: block; width: min(280px, 100%); margin: 0 auto 8px; font: inherit; font-size: 18px; font-weight: 700; text-align: center; padding: 10px 16px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); background: rgba(8,14,22,.45); color: #fff; }
+      .pname::placeholder { color: rgba(255,255,255,.45); font-weight: 500; }
+      .pname:focus { outline: 2px solid #f97316; border-color: transparent; }
+      .pname.bad { border-color: #f87171; }
+      .namehint { font-size: 13px; opacity: .7; margin: 0 0 16px; }
       .go { display: inline-block; font-size: 20px; font-weight: 800; padding: 12px 34px; border-radius: 999px; background: #f97316; color: #fff; pointer-events: auto; cursor: pointer; border: 0; box-shadow: 0 6px 24px rgba(249,115,22,.45); }
       .go:hover { background: #fb923c; }
       .small { font-size: 13px; opacity: .65; margin-top: 18px; line-height: 1.5; }
@@ -107,6 +112,8 @@
           <span><kbd>Space</kbd> / <kbd>Click</kbd></span><span>bazooka (range ~150 m, get close)</span>
           <span><kbd>M</kbd></span><span>mute</span>
         </div>
+        <input id="pname" class="pname" maxlength="16" placeholder="Your name" autocomplete="nickname" />
+        <div class="namehint">Shown above your board, with your health.</div>
         <button class="go" id="gobtn">PADDLE OUT</button>
         <div class="small" id="startfeed"></div>
       </div>
