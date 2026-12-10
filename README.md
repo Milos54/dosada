@@ -30,8 +30,23 @@ Real vessels come from **AIS Trail** (https://aistrail.com). It needs no key or 
 | Shift | BOOST, up to ~400 km/h (sonic boom included) |
 | Mouse | look around and aim (click to capture, Esc to release, or right-drag) · C recenters |
 | Space / click | bazooka, fires where you look (~150 m range, light homing) |
+| E | Smuggler Run: steal the boat you're alongside, or bail out of it |
+| F | fishing net at another surfer (~100 m, light homing). Slows them for 4 s, no boost. 30 s cooldown |
 | M | mute |
 | R | restart after you wash up |
+
+## Modes
+
+The server runs one mode for everyone in the bay, picked with `GAME_MODE` in `.env`.
+
+- **Bounty** (default): everyone is shown the same target boat and where it is, e.g. "M/Y Bez Brige (Yacht) in Igalo". The first surfer to sink it gets a goal point, then a new target is named. If the target leaves AIS coverage, a new one is picked with no point given. Goal points are kept when you wash up and respawn.
+- **Smuggler Run** (`GAME_MODE=smuggler`): one player is the smuggler, everyone else is police. Needs 2+ players; the smuggler role rotates each round.
+  - The smuggler starts at sea outside the bay and wins by reaching Kotor port (the gold beacon). He is faster than the police on the jet surf but burns fuel. **E** next to a civilian boat steals it: he drives it (slowly), the police see it as ordinary traffic, and the tank is refilled. **E** again bails out onto the surf. Firing, getting netted or getting rammed blows his cover for 10 s. His bazooka only hurts police, one shot every 6 s. He doesn't heal.
+  - Police have nets (**F**) and no bazooka. Ramming the smuggler hurts him, three times as much while he's netted. Police rams hurt civilian boats too: sink one and the police lose the round. Dead police are back on patrol after 3 s. Police win if the smuggler is sunk or after 12 minutes.
+  - Each round won is a point on the scoreboard. Tuning numbers are in `SMUGGLER` in `src/sim/step.js` and at the top of `src/sim/smuggler.js`.
+- **Free roam** (`GAME_MODE=free`): no shared target, just disrupt traffic.
+
+Modes live in `src/sim/modes.js`; a new mode is one more entry there.
 
 Every sinking raises your heat (★). At 2★ the harbour police come after you and ram you. Stay out of trouble for a while and the heat drops.
 

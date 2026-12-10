@@ -10,6 +10,7 @@ export class Fleet {
     this.rng = rng;
     this.boats = new Map();
     this.destroyed = new Map();
+    this.stolen = new Map(); // boats a smuggler is driving: out of the fleet until released
     this.respawns = [];
     this.simTarget = 14;
     this.realFerry = false;
@@ -122,6 +123,24 @@ export class Fleet {
     });
   }
 
+  /** Take a boat out of the traffic so a player can drive it. */
+  steal(b) {
+    this.boats.delete(b.id);
+    this.stolen.set(b.id, b);
+    return b;
+  }
+
+  /** Put a stolen boat back where the player left it. */
+  release(id, x, z, h, speed = 0) {
+    const b = this.stolen.get(id);
+    if (!b) return null;
+    this.stolen.delete(id);
+    Object.assign(b, { x, z, h, targetH: h, speed, avoidT: 0, wanderT: this.rngRange(4, 10) });
+    if (b.live) b.rep = null; // AIS will pull it back to the real ship's position on the next update
+    this.boats.set(b.id, b);
+    return b;
+  }
+
   removeOwner(id) {
     for (const b of [...this.boats.values()]) if (b.owner === id) this.boats.delete(b.id);
   }
@@ -132,6 +151,7 @@ export class Fleet {
       if (!(v.lat > BBOX.south && v.lat < BBOX.north && v.lon > BBOX.west && v.lon < BBOX.east)) continue;
       const id = 'ais-' + v.mmsi;
       seen.add(id);
+      if (this.stolen.has(id)) continue;
       const until = this.destroyed.get(v.mmsi);
       if (until) {
         if (now < until) continue;

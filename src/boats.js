@@ -8,6 +8,7 @@ export class BoatPuppets {
     this.scene = scene;
     this.fx = fx;
     this.boats = new Map();
+    this.goalId = null; // the current mode's target boat, if any
   }
 
   apply(list, dt, camera) {
@@ -28,6 +29,7 @@ export class BoatPuppets {
       b.age = s.age || 0;
       b.live = !!s.live;
       b.kind = s.kind;
+      b.smuggler = !!s.smuggler; // a stolen boat whose smuggler just blew his cover
       if (wasAlive && !s.alive) this.beginSink(b);
       b.alive = !!s.alive;
       if (!b.alive) {
@@ -122,12 +124,14 @@ export class BoatPuppets {
 
   updateLabel(b, camera) {
     const d = Math.hypot(camera.position.x - b.x, camera.position.z - b.z);
-    const show = b.live ? d < 4000 : d < 900;
+    const goal = b.id === this.goalId;
+    const show = goal || b.smuggler ? d < 8000 : b.live ? d < 4000 : d < 900;
     if (!show) {
       if (b.label) b.label.visible = false;
       return;
     }
-    const ageTxt = b.live ? (b.age > 600 ? `AIS · last seen ${Math.round(b.age / 60)} min ago` : 'LIVE AIS') : b.kind === 'police' ? 'Harbour police' : 'simulated';
+    const baseTxt = b.live ? (b.age > 600 ? `AIS · last seen ${Math.round(b.age / 60)} min ago` : 'LIVE AIS') : b.kind === 'police' ? 'Harbour police' : 'simulated';
+    const ageTxt = b.smuggler ? '🚨 SMUGGLER' : goal ? '🎯 TARGET · ' + baseTxt : baseTxt;
     const bars = hpBars(b.hp, b.maxHp);
     const key = b.name + '|' + ageTxt + '|' + b.alive + '|' + bars;
     if (key !== b.labelKey) {
@@ -135,7 +139,7 @@ export class BoatPuppets {
         b.mesh.remove(b.label);
         b.label.userData.dispose();
       }
-      const accent = !b.alive ? '#f87171' : b.live ? '#4ade80' : b.kind === 'police' ? '#60a5fa' : '#fbbf24';
+      const accent = !b.alive ? '#f87171' : goal || b.smuggler ? '#f43f5e' : b.live ? '#4ade80' : b.kind === 'police' ? '#60a5fa' : '#fbbf24';
       b.label = makeLabel(b.alive ? b.name : `${b.name} (sunk)`, ageTxt, accent, { filled: bars, color: hpColor(b.hp, b.maxHp) });
       b.label.position.set(0, b.top + 3, 0);
       b.mesh.add(b.label);

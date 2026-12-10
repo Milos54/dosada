@@ -46,6 +46,22 @@
       #msgs div.big { font-size: 22px; font-weight: 800; color: #fbbf24; }
       #msgs div.warn { color: #93c5fd; }
       #msgs div.live { color: #86efac; }
+      #msgs div.goal { color: #fda4af; }
+      #msgs div.big.goal { color: #fb7185; }
+      #goal { margin-top: 8px; display: inline-flex; align-items: center; gap: 10px; background: rgba(60,8,20,.6); border: 1px solid rgba(244,63,94,.6); padding: 7px 16px; border-radius: 999px; font-size: 17px; font-weight: 700; box-shadow: 0 0 18px rgba(244,63,94,.25); }
+      #goal .gl { font-size: 12px; letter-spacing: 2px; color: #fb7185; font-weight: 900; }
+      #board { margin-top: 10px; display: inline-block; min-width: 170px; background: rgba(8,14,22,.5); border-radius: 12px; padding: 8px 12px; font-size: 14px; text-align: left; }
+      #board .bh { font-size: 11px; letter-spacing: 2px; opacity: .7; font-weight: 800; margin-bottom: 4px; }
+      #board div:not(.bh) { display: flex; justify-content: space-between; gap: 14px; }
+      #board div.me { color: #67e8f9; font-weight: 800; }
+      #netbar > div { background: linear-gradient(90deg, #a8a29e, #e8dcb5); }
+      #netlbl.ready { color: #e8dcb5; opacity: 1; }
+      #fuel > div { background: linear-gradient(90deg, #84cc16, #facc15); }
+      #fuel.low > div { background: linear-gradient(90deg, #ef4444, #f97316); }
+      #ammo span.nob { margin-left: 0; color: #93c5fd; }
+      #acthint { bottom: 70px; left: 50%; transform: translateX(-50%); background: rgba(8,14,22,.7); border: 1px solid rgba(251,191,36,.6); padding: 8px 18px; border-radius: 999px; font-size: 16px; font-weight: 700; color: #fde68a; }
+      #msgs kbd, #acthint kbd { color: #fff; }
+      #netted { top: 62%; left: 50%; transform: translateX(-50%); font-size: 22px; font-weight: 900; letter-spacing: 3px; color: #e8dcb5; background: rgba(8,14,22,.55); padding: 6px 18px; border-radius: 999px; }
       @keyframes fadein { from { transform: translateY(-8px); opacity: 0; } }
       #cross { top: 50%; left: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px; border: 2px solid rgba(255,255,255,.45); border-radius: 50%; display: none; }
       #hurt { inset: 0; box-shadow: inset 0 0 160px rgba(220, 30, 30, 0.85); opacity: 0; transition: opacity .15s; }
@@ -78,10 +94,14 @@
       <div id="disrupt">Traffic disrupted: 0%</div>
       <div id="disruptbar"><div></div></div>
     </div>
-    <div class="hud" id="tc"><div id="target"><span id="arrow">▲</span><span id="tname">Scanning the bay…</span></div></div>
+    <div class="hud" id="tc">
+      <div id="target"><span id="arrow">▲</span><span id="tname">Scanning the bay…</span></div>
+      <div><div id="goal" class="hidden"><span class="gl" id="goallbl">🎯 TARGET</span><span id="goaltxt"></span></div></div>
+    </div>
     <div class="hud" id="tr">
       <div id="feed"><span class="dot"></span><span id="feedtxt">Connecting…</span></div>
       <div id="heat">★★★★★</div>
+      <div id="board" class="hidden"></div>
     </div>
     <div class="hud" id="bl">
       <div id="speedo"><span id="kmh">0</span><small>km/h</small></div>
@@ -91,7 +111,17 @@
       <div class="bar" id="bo"><div style="width: 100%"></div></div>
       <div class="lbl">ROCKETS</div>
       <div id="ammo"></div>
+      <div id="netwrap">
+        <div class="lbl" id="netlbl" style="margin-top: 10px">NET READY · F</div>
+        <div class="bar" id="netbar"><div style="width: 100%"></div></div>
+      </div>
+      <div id="fuelwrap" class="hidden">
+        <div class="lbl" id="fuellbl" style="margin-top: 10px">FUEL</div>
+        <div class="bar" id="fuel"><div style="width: 100%"></div></div>
+      </div>
     </div>
+    <div class="hud hidden" id="acthint"></div>
+    <div class="hud hidden" id="netted">🕸 NETTED</div>
     <canvas class="hud" id="minimap" width="230" height="230"></canvas>
     <div class="hud" id="msgs"></div>
     <div class="hud" id="cross"></div>
@@ -110,6 +140,8 @@
           <span><kbd>Shift</kbd></span><span>BOOST (up to ~400 km/h)</span>
           <span>Mouse</span><span>look around &amp; aim · <kbd>C</kbd> recenter · <kbd>Esc</kbd> release</span>
           <span><kbd>Space</kbd> / <kbd>Click</kbd></span><span>bazooka (range ~150 m, get close)</span>
+          <span><kbd>F</kbd></span><span>fishing net at a rival (slows them, 30 s cooldown)</span>
+          <span><kbd>E</kbd></span><span>Smuggler Run: steal the boat you're next to / bail out</span>
           <span><kbd>M</kbd></span><span>mute</span>
         </div>
         <input id="pname" class="pname" maxlength="16" placeholder="Your name" autocomplete="nickname" />

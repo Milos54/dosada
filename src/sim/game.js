@@ -2,7 +2,8 @@
 import { mulberry32 } from './rng.js';
 import { buildWaterMask } from './watermask.js';
 import { Fleet } from './fleet.js';
-import { STEP, EMPTY_INPUT, freshPlayer, stepPlayer, damage, knock, muzzle, spawnPose } from './step.js';
+import { STEP, EMPTY_INPUT, freshPlayer, stepPlayer, damage, knock, muzzle, spawnPose, NET_COOLDOWN, NET_SLOW_TIME, NET_SPEED, NET_LIFE } from './step.js';
+import { createMode } from './modes.js';
 import { clamp } from '../geo.js';
 
 const MAX_PLAYERS = 8;
@@ -15,23 +16,59 @@ function cleanName(s) {
 }
 const DT = STEP;
 
-export function createGame(getVessels) {
+// Distance from point (px,pz) to the segment (ax,az)-(bx,bz).
+function segDist(px, pz, ax, az, bx, bz) {
+  const dx = bx - ax,
+    dz = bz - az;
+  const L2 = dx * dx + dz * dz;
+  const t = L2 ? clamp(((px - ax) * dx + (pz - az) * dz) / L2, 0, 1) : 0;
+  return Math.hypot(px - (ax + dx * t), pz - (az + dz * t));
+}
+
+export function createGame(getVessels, modeId) {
   const players = new Map();
   const rockets = [];
+  const nets = [];
   const rng = mulberry32(0xd05ada);
   let world = null;
   let fleet = null;
   let tickN = 0;
   let rocketSeq = 1;
   let pid = 9; // first id is "a"
+  let netSeq = 1;
+  const pending = []; // events raised outside a tick (someone left), sent with the next one
+  // Optional mode hooks (see modes.js): spawnFor, canRespawn, canFire, fireCooldown, canNet, netHits,
+  // canSee, onNetHit, onFire, onAct, rocketHitsPlayer, onPlayerHit, viewFor, onLeave; flags heat, policeRam.
+  const mode = createMode(modeId, {
+    fleet: () => fleet,
+    world: () => world,
+    players: () => [...players.values()],
+    dt: DT,
+    place: (p) => place(p),
+  });
+  console.log(`[game] mode: ${mode.name}`);
 
   function send(ws, obj) {
     if (ws.readyState === 1) ws.send(JSON.stringify(obj));
   }
 
   function place(p) {
-    const s = spawnPose(world, 0);
-    const keep = { id: p.id, ws: p.ws, queue: p.queue, ack: p.ack, held: null, heldAt: 0, name: p.name || '' };
+    const s = mode.spawnFor?.(p) || spawnPose(world, 0);
+    // Goal points, role and the net cooldown survive a respawn, so dying can't reset them.
+    const keep = {
+      id: p.id,
+      ws: p.ws,
+      queue: p.queue,
+      ack: p.ack,
+      held: null,
+      heldAt: 0,
+      name: p.name || '',
+      joined: !!p.joined,
+      goals: p.goals || 0,
+      netCool: p.netCool || 0,
+      role: p.role || '',
+      spawnN: (p.spawnN || 0) + 1, // lets the browser notice a server-side respawn
+    };
     Object.assign(p, freshPlayer(s.x, s.z, s.h), keep);
     p.playing = true;
   }
@@ -42,6 +79,8 @@ export function createGame(getVessels) {
     world = mask;
     fleet = new Fleet(world, rng);
     rockets.length = 0;
+    nets.length = 0;
+    mode.reset();
     for (const p of players.values()) place(p);
     console.log(`[game] water mask ${mask.source}, ${(mask.waterFrac * 100).toFixed(1)}% water, ${mask.cols}×${mask.rows}`);
   }
@@ -70,27 +109,45 @@ export function createGame(getVessels) {
       comboT: p.comboT || 0,
       kills: p.kills || 0,
       hurtT: p.hurtT,
+      goals: p.goals || 0,
+      netT: p.netT || 0,
+      netCool: p.netCool || 0,
+      role: p.role || '',
+      fuel: p.fuel ?? 1,
+      disguise: p.disguise || null,
+      spawnN: p.spawnN || 0,
     };
   }
 
-  function broadcastSnap() {
-    const body = {
+  function snapBody() {
+    return {
       type: 'snap',
       tick: tickN,
+      mode: mode.snapshot(),
       players: [...players.values()].map(snapshotPlayer),
       boats: fleet.snapshot(),
       rockets: rockets.map((r) => ({ id: r.id, owner: r.owner, x: r.x, y: r.y, z: r.z, vx: r.vx, vy: r.vy, vz: r.vz })),
+      nets: nets.map((n) => ({ id: n.id, owner: n.owner, x: n.x, y: n.y, z: n.z, vx: n.vx, vy: n.vy, vz: n.vz })),
     };
-    for (const p of players.values()) {
-      body.ack = p.ack;
-      send(p.ws, body);
-    }
   }
 
+  // A mode can tailor what each player sees (e.g. hide a disguised smuggler from the police).
+  function viewFor(p, base) {
+    const body = mode.viewFor ? mode.viewFor(p, base) : { ...base };
+    body.ack = p.ack;
+    return body;
+  }
+
+  function broadcastSnap() {
+    const base = snapBody();
+    for (const p of players.values()) send(p.ws, viewFor(p, base));
+  }
+
+  // An event with `to` goes only to that player (e.g. the smuggler's own "you stole X").
   function broadcastEvents(events) {
     for (const e of events) {
       const s = JSON.stringify(e);
-      for (const p of players.values()) if (p.ws.readyState === 1) p.ws.send(s);
+      for (const p of players.values()) if (p.ws.readyState === 1 && (!e.to || e.to === p.id)) p.ws.send(s);
     }
   }
 
@@ -107,15 +164,7 @@ export function createGame(getVessels) {
     else p.playing = false;
     send(ws, { type: 'welcome', id, tick: tickN });
     if (world) {
-      const snap = {
-        type: 'snap',
-        tick: tickN,
-        ack: p.ack,
-        players: [...players.values()].map(snapshotPlayer),
-        boats: fleet.snapshot(),
-        rockets: rockets.map((r) => ({ id: r.id, owner: r.owner, x: r.x, y: r.y, z: r.z, vx: r.vx, vy: r.vy, vz: r.vz })),
-      };
-      send(ws, snap);
+      send(ws, viewFor(p, snapBody()));
     }
     console.log(`[game] ${id} joined (${players.size}/${MAX_PLAYERS})`);
 
@@ -139,6 +188,8 @@ export function createGame(getVessels) {
           right: !!m.right,
           boost: !!m.boost,
           fire: !!m.fire,
+          net: !!m.net,
+          act: !!m.act,
           aimYaw: Number.isFinite(+m.aimYaw) ? clamp(+m.aimYaw, -Math.PI, Math.PI) : 0,
         });
         if (p.queue.length > 12) p.queue.splice(0, p.queue.length - 12);
@@ -146,7 +197,9 @@ export function createGame(getVessels) {
         const name = cleanName(m.name);
         if (name) p.name = name;
         p.playing = true;
+        p.joined = true; // pressed play at least once; unlike `playing`, dying doesn't clear it
       } else if (m.type === 'respawn') {
+        if (mode.canRespawn && !mode.canRespawn(p)) return;
         const seq = m.seq | 0;
         if (seq > p.ack) p.ack = seq;
         p.queue = p.queue.filter((i) => i.seq > p.ack);
@@ -162,6 +215,8 @@ export function createGame(getVessels) {
       players.delete(id);
       if (fleet) fleet.removeOwner(id);
       for (let i = rockets.length - 1; i >= 0; i--) if (rockets[i].owner === id) rockets.splice(i, 1);
+      for (let i = nets.length - 1; i >= 0; i--) if (nets[i].owner === id) nets.splice(i, 1);
+      mode.onLeave?.(p, pending);
       console.log(`[game] ${id} left (${players.size}/${MAX_PLAYERS})`);
     });
   }
@@ -193,16 +248,25 @@ export function createGame(getVessels) {
 
   function tryFire(p, inp, events) {
     if (!inp.fire || !p.alive || !p.playing) return;
-    if (p.cool > 0 || p.reload > 0 || p.ammo <= 0) return;
-    p.ammo--;
-    p.cool = 0.35;
-    if (p.ammo === 0) p.reload = 1.8;
+    if (mode.canFire && !mode.canFire(p)) return;
+    const fc = mode.fireCooldown?.(p);
+    if (fc) {
+      // One rocket, then a long cooldown, instead of the 4-round magazine.
+      if (p.cool > 0) return;
+      p.cool = fc;
+    } else {
+      if (p.cool > 0 || p.reload > 0 || p.ammo <= 0) return;
+      p.ammo--;
+      p.cool = 0.35;
+      if (p.ammo === 0) p.reload = 1.8;
+    }
     const m = muzzle(p);
     const aim = p.aimYaw || 0;
     const f = { x: Math.sin(p.h + aim), z: -Math.cos(p.h + aim) };
     const pf = { x: Math.sin(p.h), z: -Math.cos(p.h) };
     const speed = 125 + Math.max(0, p.speed * (f.x * pf.x + f.z * pf.z));
-    const target = acquireTarget(p, f);
+    const tp = mode.rocketHitsPlayer ? acquireSurfer(p, f, (q) => mode.rocketHitsPlayer(p, q) && (mode.canSee?.(p, q) ?? true), 200) : null;
+    const target = tp ? null : acquireTarget(p, f);
     const r = {
       id: rocketSeq++,
       owner: p.id,
@@ -214,9 +278,112 @@ export function createGame(getVessels) {
       vz: f.z * speed,
       life: 1.05,
       targetId: target ? target.id : null,
+      targetPid: tp ? tp.id : null,
     };
     rockets.push(r);
     events.push({ type: 'event', kind: 'rocket', id: r.id, owner: p.id, x: r.x, y: r.y, z: r.z, vx: r.vx, vy: r.vy, vz: r.vz });
+    mode.onFire?.(p, events);
+  }
+
+  function tryNet(p, inp, events) {
+    if (!inp.net || !p.alive || !p.playing) return;
+    if (mode.canNet && !mode.canNet(p)) return;
+    if ((p.netCool || 0) > 0) return;
+    p.netCool = mode.netCooldown?.(p) ?? NET_COOLDOWN;
+    const aim = p.aimYaw || 0;
+    const f = { x: Math.sin(p.h + aim), z: -Math.cos(p.h + aim) };
+    const pf = { x: Math.sin(p.h), z: -Math.cos(p.h) };
+    const speed = NET_SPEED + Math.max(0, p.speed * (f.x * pf.x + f.z * pf.z));
+    const target = acquireSurfer(p, f, (q) => (mode.netHits?.(p, q) ?? true) && (mode.canSee?.(p, q) ?? true));
+    const n = {
+      id: netSeq++,
+      owner: p.id,
+      x: p.x + f.x * 1.5,
+      y: 1.6,
+      z: p.z + f.z * 1.5,
+      vx: f.x * speed,
+      vy: 3,
+      vz: f.z * speed,
+      life: NET_LIFE,
+      targetId: target ? target.id : null,
+    };
+    nets.push(n);
+    events.push({ type: 'event', kind: 'netfire', id: n.id, owner: p.id, x: n.x, z: n.z });
+  }
+
+  // Gentle aim assist toward another surfer roughly in front, like the rockets do for boats.
+  function acquireSurfer(p, f, ok = null, range = 120) {
+    let best = null,
+      bs = Infinity;
+    for (const q of players.values()) {
+      if (q === p || !q.alive || !q.playing) continue;
+      if (ok && !ok(q)) continue;
+      const dx = q.x - p.x,
+        dz = q.z - p.z;
+      const d = Math.hypot(dx, dz);
+      if (d > range) continue;
+      const ang = Math.acos(clamp((dx * f.x + dz * f.z) / (d || 1), -1, 1));
+      if (ang > 0.45) continue;
+      const s = d * (1 + ang * 3);
+      if (s < bs) {
+        bs = s;
+        best = q;
+      }
+    }
+    return best;
+  }
+
+  function updateNets(events) {
+    for (let i = nets.length - 1; i >= 0; i--) {
+      const n = nets[i];
+      n.life -= DT;
+      const target = n.targetId ? players.get(n.targetId) : null;
+      if (target && target.alive && target.playing) {
+        const tx = target.x - n.x,
+          tz = target.z - n.z;
+        const mag = Math.hypot(tx, tz) || 1;
+        const sp = Math.hypot(n.vx, n.vz) || 1;
+        let dx = n.vx / sp,
+          dz = n.vz / sp;
+        const k = Math.min(1, DT * 3);
+        dx += (tx / mag - dx) * k;
+        dz += (tz / mag - dz) * k;
+        const m2 = Math.hypot(dx, dz) || 1;
+        n.vx = (dx / m2) * sp;
+        n.vz = (dz / m2) * sp;
+      }
+      n.vy -= 6 * DT;
+      const ox = n.x,
+        oz = n.z;
+      n.x += n.vx * DT;
+      n.y = Math.max(0.6, n.y + n.vy * DT);
+      n.z += n.vz * DT;
+
+      let hit = null;
+      const thrower = players.get(n.owner);
+      for (const q of players.values()) {
+        if (q.id === n.owner || !q.alive || !q.playing) continue;
+        if (mode.netHits && !mode.netHits(thrower, q)) continue;
+        // A player driving a stolen boat is as big as the boat.
+        const reach = q.disguise ? Math.max(3.5, q.disguise.len * 0.45) : 3.5;
+        // Swept test: the net covers ~5 m a tick, so check the whole segment it flew this tick.
+        if (segDist(q.x, q.z, ox, oz, n.x, n.z) < reach) {
+          hit = q;
+          break;
+        }
+      }
+      if (hit) {
+        hit.netT = NET_SLOW_TIME;
+        hit.boost = Math.min(hit.boost, 0.5);
+        const owner = players.get(n.owner);
+        events.push({ type: 'event', kind: 'nethit', id: n.id, by: n.owner, byName: owner ? owner.name || owner.id : '', target: hit.id, targetName: hit.name || hit.id, x: hit.x, z: hit.z });
+        mode.onNetHit?.(hit, owner, events);
+        nets.splice(i, 1);
+      } else if (n.life <= 0 || !world.isWater(n.x, n.z)) {
+        events.push({ type: 'event', kind: 'netmiss', id: n.id, by: n.owner, x: n.x, z: n.z });
+        nets.splice(i, 1);
+      }
+    }
   }
 
   function acquireTarget(p, f) {
@@ -250,8 +417,10 @@ export function createGame(getVessels) {
       pts = Math.round(base * mult * (b.live ? 2 : 1));
       p.score += pts;
       p.kills = (p.kills || 0) + 1;
-      p.heat = Math.min(5, p.heat + (b.kind === 'police' ? 1.5 : 0.75));
-      p.heatT = 0;
+      if (mode.heat !== false) {
+        p.heat = Math.min(5, p.heat + (b.kind === 'police' ? 1.5 : 0.75));
+        p.heatT = 0;
+      }
     }
     events.push({
       type: 'event',
@@ -267,11 +436,13 @@ export function createGame(getVessels) {
       len: b.len,
       rocketId,
     });
+    mode.onKill(p || null, b, events);
   }
 
   function updateHeat(p, events) {
     if (!p.playing || !p.alive) return;
     p.comboT -= DT;
+    if (mode.heat === false) return;
     p.heatT += DT;
     if (p.heatT > 22 && p.heat > 0) {
       const before = p.heat;
@@ -281,7 +452,7 @@ export function createGame(getVessels) {
     }
   }
 
-  function collide(p, events) {
+  function collide(p, now, events) {
     if (!p.alive) return;
     for (const b of fleet.boats.values()) {
       if (!b.alive) continue;
@@ -303,6 +474,13 @@ export function createGame(getVessels) {
           p.z = nz;
         }
         const impact = Math.abs(p.speed) + b.speed;
+        if (mode.policeRam && p.role === 'police' && p.playing && b.kind !== 'police' && Math.abs(p.speed) > 14 && (p.ramT || 0) <= 0) {
+          // Police rams hurt whatever they hit, civilians included.
+          p.ramT = 1;
+          b.hp = Math.max(0, b.hp - 2);
+          if (b.hp <= 0) award(p, b, now, events, null);
+          else events.push({ type: 'event', kind: 'civram', by: p.id, byName: p.name || p.id, boatId: b.id, name: b.name, hp: b.hp, maxHp: b.maxHp, x: b.x, z: b.z });
+        }
         if (b.kind === 'police' && p.hurtT > 1 && p.playing) {
           damage(p, 20);
           knock(p, -fz * s, fx * s, 22);
@@ -323,10 +501,11 @@ export function createGame(getVessels) {
     for (let i = rockets.length - 1; i >= 0; i--) {
       const r = rockets[i];
       r.life -= DT;
-      const target = r.targetId ? fleet.get(r.targetId) : null;
+      const tp = r.targetPid ? players.get(r.targetPid) : null;
+      const target = tp && tp.alive && tp.playing ? tp : r.targetId ? fleet.get(r.targetId) : null;
       if (target && target.alive) {
         const tx = target.x - r.x,
-          ty = Math.min(target.top * 0.45, 6) - r.y,
+          ty = (target === tp ? 1.2 : Math.min(target.top * 0.45, 6)) - r.y,
           tz = target.z - r.z;
         const mag = Math.hypot(tx, ty, tz) || 1;
         const sp = Math.hypot(r.vx, r.vy, r.vz) || 1;
@@ -342,14 +521,34 @@ export function createGame(getVessels) {
         r.vy = (dy / m2) * sp;
         r.vz = (dz / m2) * sp;
       } else r.vy -= 6 * DT;
+      const ox = r.x,
+        oz = r.z;
       r.x += r.vx * DT;
       r.y += r.vy * DT;
       r.z += r.vz * DT;
 
       let done = false;
-      const hit = fleet.hitTest(r.x, r.y, r.z, 1.8);
-      if (hit) {
-        const owner = players.get(r.owner);
+      const owner = players.get(r.owner);
+      let ph = null;
+      if (mode.rocketHitsPlayer)
+        for (const q of players.values()) {
+          if (q.id === r.owner || !q.alive || !q.playing || r.y > 3.5) continue;
+          if (!mode.rocketHitsPlayer(owner, q)) continue;
+          if (segDist(q.x, q.z, ox, oz, r.x, r.z) < 2.2) {
+            ph = q;
+            break;
+          }
+        }
+      const hit = ph ? null : fleet.hitTest(r.x, r.y, r.z, 1.8);
+      if (ph) {
+        damage(ph, 45);
+        knock(ph, r.vx, r.vz, 18);
+        events.push({ type: 'event', kind: 'hit', rocketId: r.id, by: r.owner, x: r.x, y: r.y, z: r.z });
+        events.push({ type: 'event', kind: 'phit', by: r.owner, target: ph.id, targetName: ph.name || ph.id, dead: !ph.alive, x: ph.x, z: ph.z });
+        if (!ph.alive) ph.playing = false;
+        mode.onPlayerHit?.(ph, owner, events);
+        done = true;
+      } else if (hit) {
         if (fleet.hurt(hit.b, hit.direct)) award(owner, hit.b, now, events, r.id);
         else events.push({ type: 'event', kind: 'hit', rocketId: r.id, by: r.owner, x: r.x, y: r.y, z: r.z });
         done = true;
@@ -366,7 +565,7 @@ export function createGame(getVessels) {
 
   function tick(now) {
     if (!world || !fleet) return;
-    const events = [];
+    const events = pending.splice(0);
     const list = [...players.values()];
     for (const p of list) {
       const inputs = takeInputs(p, now);
@@ -379,7 +578,13 @@ export function createGame(getVessels) {
           if (!p.alive) p.playing = false;
         }
         tryFire(p, inp, events);
+        tryNet(p, inp, events);
+        // The action key (steal / bail) fires once per press, not every tick it's held.
+        if (inp.act && !p.prevAct && p.alive && p.playing) mode.onAct?.(p, events);
+        p.prevAct = !!inp.act;
       }
+      if (p.netCool > 0) p.netCool = Math.max(0, p.netCool - DT);
+      if (p.ramT > 0) p.ramT -= DT;
       if (shore && now - (p.lastShore || 0) > 1400) {
         p.lastShore = now;
         events.push({ type: 'event', kind: 'shore', by: p.id });
@@ -388,8 +593,10 @@ export function createGame(getVessels) {
     }
     fleet.applyLive(getVessels(), now);
     fleet.update(DT, list, now, events);
-    for (const p of list) collide(p, events);
+    for (const p of list) collide(p, now, events);
     updateRockets(now, events);
+    updateNets(events);
+    mode.tick(now, events);
     tickN++;
     broadcastSnap();
     if (events.length) broadcastEvents(events);
@@ -399,6 +606,9 @@ export function createGame(getVessels) {
     setWays,
     addClient,
     tick,
+    get mode() {
+      return mode.id;
+    },
     get ready() {
       return !!world;
     },

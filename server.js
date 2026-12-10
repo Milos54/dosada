@@ -308,7 +308,8 @@ if (!PROD) {
 
 const wss = new WebSocketServer({ noServer: true });
 const gameWss = new WebSocketServer({ noServer: true });
-const game = createGame(vesselList);
+// GAME_MODE picks the rules for the shared bay: 'bounty' (default) or 'free'. See src/sim/modes.js.
+const game = createGame(vesselList, (process.env.GAME_MODE || '').trim().toLowerCase() || undefined);
 server.on('upgrade', (req, socket, head) => {
   const pathName = (req.url || '').split('?')[0];
   if (pathName === '/ais') {

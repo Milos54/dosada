@@ -5,8 +5,32 @@ import { clamp, toWorld, PLACES, bearing } from '../geo.js';
 export const MAG = 4;
 export const MAX_BOOST = 110;
 export const STEP = 0.05;
+// Fishing net: thrown at other surfers, slows whoever it wraps.
+export const NET_COOLDOWN = 30; // seconds between throws
+export const NET_SLOW_TIME = 4; // seconds a netted surfer stays slowed
+export const NET_SLOW_MUL = 0.35; // top-speed multiplier while netted (no boost at all)
+export const NET_SPEED = 90; // m/s
+export const NET_LIFE = 1.1; // s, so ~100 m of reach
 
-export const EMPTY_INPUT = { up: false, down: false, left: false, right: false, boost: false, fire: false, aimYaw: 0 };
+// Smuggler Run tuning. Speeds in m/s, burn rates in tank fractions per second.
+export const SMUGGLER = {
+  cruise: 38, // police surf cruises at 30
+  boostTop: 125, // police boost tops out at MAX_BOOST (110)
+  boostDrain: 0.1, // boost meter lasts longer than the police's 0.15
+  dryTop: 6, // out of fuel: paddling
+  burnBoost: 1 / 45, // a full tank is 45 s of pure boost...
+  burnCruise: 1 / 150, // ...or 2.5 min at cruise
+  burnIdle: 1 / 900,
+  rocketCool: 6, // seconds between bazooka shots
+  stealRange: 8, // metres from a hull to steal it
+};
+
+/** How a stolen boat drives: top speed and turn rate from its kind and length. */
+export function disguiseFor(kind, len, beam, speedOf) {
+  return { kind, len, beam, top: Math.max(8, speedOf * 1.6), turn: Math.max(0.18, Math.min(1.4, 14 / len)) };
+}
+
+export const EMPTY_INPUT = { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false, aimYaw: 0 };
 
 export function freshPlayer(x = 0, z = 0, h = 0) {
   return {
@@ -35,6 +59,13 @@ export function freshPlayer(x = 0, z = 0, h = 0) {
     heat: 0,
     heatT: 0,
     kills: 0,
+    goals: 0,
+    netT: 0,
+    netCool: 0,
+    role: '',
+    fuel: 1,
+    disguise: null,
+    spawnN: 0,
   };
 }
 
@@ -42,19 +73,36 @@ export function freshPlayer(x = 0, z = 0, h = 0) {
 export function stepPlayer(p, dt, input, world) {
   const inp = input || EMPTY_INPUT;
   let bonk = 0;
+  const netted = (p.netT || 0) > 0;
+  if (netted) p.netT = Math.max(0, p.netT - dt);
   if (p.alive) {
-    const boosting = !!(inp.boost && !inp.down && p.boost > 0.02);
+    // Smuggler Run: the smuggler is quicker on the surf but burns fuel; in a stolen boat he
+    // moves like that boat. Everyone else drives the standard jet surf.
+    const sm = p.role === 'smuggler';
+    const dis = sm ? p.disguise : null;
+    const dry = sm && !dis && (p.fuel ?? 1) <= 0;
+    const boosting = !!(inp.boost && !inp.down && p.boost > 0.02 && !netted && !dis && !dry);
     p.boosting = boosting;
-    const maxS = boosting ? MAX_BOOST : 30;
-    if (boosting) p.speed += (p.speed < 30 ? 60 : 38) * dt;
-    else if (inp.up) p.speed += 20 * dt;
-    else p.speed -= Math.sign(p.speed) * Math.min(Math.abs(p.speed), 7 * dt);
-    if (inp.down) p.speed -= 45 * dt;
-    if (p.speed > maxS) p.speed -= Math.min(p.speed - maxS, 14 * dt);
-    p.speed = Math.max(p.speed, -7);
-    p.boost = boosting ? Math.max(0, p.boost - dt * 0.15) : Math.min(1, p.boost + dt * (p.speed > 35 ? 0.06 : 0.16));
+    const cruise = dis ? dis.top : dry ? SMUGGLER.dryTop : sm ? SMUGGLER.cruise : 30;
+    const top = boosting ? (sm ? SMUGGLER.boostTop : MAX_BOOST) : cruise;
+    const maxS = top * (netted ? NET_SLOW_MUL : 1);
+    // Throttle and boost only push up to the current cap. (They used to keep pushing past it, faster
+    // than the cap pulled back, so boost overshot to ~240 m/s and holding W never stopped gaining.)
+    if (boosting) {
+      if (p.speed < maxS) p.speed = Math.min(maxS, p.speed + (p.speed < 30 ? 60 : 38) * dt);
+    } else if (inp.up) {
+      if (p.speed < maxS) p.speed = Math.min(maxS, p.speed + (dis ? 7 : 20) * dt);
+    } else p.speed -= Math.sign(p.speed) * Math.min(Math.abs(p.speed), (dis ? 2.5 : 7) * dt);
+    if (inp.down) p.speed -= (dis ? 10 : 45) * dt;
+    // A net drags you down hard, even from full boost.
+    if (p.speed > maxS) p.speed -= Math.min(p.speed - maxS, (netted ? 70 : 14) * dt);
+    p.speed = Math.max(p.speed, dis ? -3 : -7);
+    const drain = sm ? SMUGGLER.boostDrain : 0.15;
+    p.boost = boosting ? Math.max(0, p.boost - dt * drain) : Math.min(1, p.boost + dt * (p.speed > 35 ? 0.06 : 0.16));
+    if (sm && !dis && !dry) p.fuel = Math.max(0, (p.fuel ?? 1) - dt * (boosting ? SMUGGLER.burnBoost : inp.up ? SMUGGLER.burnCruise : SMUGGLER.burnIdle));
     const steer = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
-    const turnRate = 2.1 - Math.min(1, Math.abs(p.speed) / 90) * 1.1;
+    let turnRate = 2.1 - Math.min(1, Math.abs(p.speed) / 90) * 1.1;
+    if (dis) turnRate = Math.min(turnRate, dis.turn);
     p.h += steer * turnRate * dt * (p.speed < -0.5 ? -1 : 1);
     p.lean += (-steer * Math.min(1, Math.abs(p.speed) / 22) * 0.45 - p.lean) * Math.min(1, dt * 6);
     p.cool -= dt;
@@ -63,7 +111,8 @@ export function stepPlayer(p, dt, input, world) {
       if (p.reload <= 0) p.ammo = MAG;
     }
     p.hurtT += dt;
-    if (p.hurtT > 5) p.health = Math.min(100, p.health + dt * 3);
+    // The smuggler doesn't heal: every net and ram the police land should count.
+    if (p.hurtT > 5 && p.role !== 'smuggler') p.health = Math.min(100, p.health + dt * 3);
   } else {
     p.boosting = false;
     p.speed *= 1 - Math.min(1, dt * 1.5);

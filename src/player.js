@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { makeSurfer } from './models.js';
+import { makeSurfer, makeBoatMesh } from './models.js';
 import { clamp } from './geo.js';
 import { MAG, MAX_BOOST, stepPlayer } from './sim/step.js';
 
@@ -21,6 +21,22 @@ export class Player {
     Object.assign(this, { x, z, h, y: 0, speed: 0, kx: 0, kz: 0, boost: 1, health: 100, ammo: MAG, reload: 0, cool: 0, lean: 0, hurtT: 99, alive: true, airT: 0 });
     this.group.visible = true;
     this.group.rotation.set(0, -h, 0);
+  }
+  // Smuggler Run: driving a stolen boat. Swap the surfer for that boat's model.
+  setDisguise(d) {
+    const key = d ? d.kind + '|' + d.len.toFixed(1) : '';
+    if (key === (this.disKey || '')) return;
+    this.disKey = key;
+    if (this.boatMesh) {
+      this.group.remove(this.boatMesh);
+      this.boatMesh.traverse((o) => o.isMesh && o.geometry && o.geometry.dispose());
+      this.boatMesh = null;
+    }
+    this.rig.visible = !d;
+    if (d) {
+      this.boatMesh = makeBoatMesh(d.kind, d.len, d.beam).group;
+      this.group.add(this.boatMesh);
+    }
   }
   forward() {
     return { x: Math.sin(this.h), z: -Math.cos(this.h) };
@@ -55,7 +71,8 @@ export class Player {
     const oz = (f.z * this.speed + this.kz) * ex;
     this.group.position.set(this.x + ox, this.y, this.z + oz);
     this.group.rotation.y = -this.h;
-    this.group.rotation.z = this.alive ? this.lean : clamp(this.group.rotation.z + dt * 1.5, -2, 2);
+    const tilt = this.boatMesh ? 0.08 : 1; // a ferry shouldn't carve like a surfboard
+    this.group.rotation.z = this.alive ? this.lean * tilt : clamp(this.group.rotation.z + dt * 1.5, -2, 2);
     this.group.rotation.x = clamp(this.speed * 0.004 + (input && input.up ? 0.04 : 0), -0.1, 0.25) + Math.sin(t * 2.6) * 0.03;
     this.rig.rotation.y = this.lean * 0.3;
     const a = clamp(this.aimYaw, -1.4, 1.4);

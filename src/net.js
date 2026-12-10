@@ -56,7 +56,7 @@ export function createNet() {
   }
 
   function sample(delay = DELAY) {
-    if (!snaps.length) return { players: [], boats: [], rockets: [] };
+    if (!snaps.length) return { players: [], boats: [], rockets: [], nets: [] };
     const target = performance.now() - delay;
     let i = 0;
     while (i < snaps.length - 1 && snaps[i + 1].t <= target) i++;
@@ -70,6 +70,7 @@ export function createNet() {
       players: lerpList(a.snap.players, b.snap.players, u),
       boats: lerpList(a.snap.boats, b.snap.boats, u),
       rockets: lerpList(a.snap.rockets, b.snap.rockets, u, true),
+      nets: lerpList(a.snap.nets, b.snap.nets, u, true),
     };
   }
 

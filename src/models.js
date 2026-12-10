@@ -275,6 +275,39 @@ export function makeRocket() {
   return g;
 }
 
+const NET_MAT = new THREE.MeshBasicMaterial({ color: 0xe8dcb5, wireframe: true, transparent: true, opacity: 0.9 });
+const FLOAT_MAT = std(0xf97316, { roughness: 0.4 });
+
+// A thrown fishing net: an open mesh disc with orange floats on the rim. Spin it around y.
+export function makeNet() {
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(new THREE.CircleGeometry(1.8, 12, 0, Math.PI * 2).rotateX(-Math.PI / 2), NET_MAT));
+  const ball = new THREE.SphereGeometry(0.13, 6, 4);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const f = new THREE.Mesh(ball, FLOAT_MAT);
+    f.position.set(Math.cos(a) * 1.8, 0, Math.sin(a) * 1.8);
+    g.add(f);
+  }
+  return g;
+}
+
+// The net draped over a surfer who got caught.
+export function makeNetWrap() {
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(new THREE.SphereGeometry(1.5, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55), NET_MAT));
+  const ball = new THREE.SphereGeometry(0.12, 6, 4);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const f = new THREE.Mesh(ball, FLOAT_MAT);
+    f.position.set(Math.cos(a) * 1.45, 0.25, Math.sin(a) * 1.45);
+    g.add(f);
+  }
+  g.position.y = 0.2;
+  g.visible = false;
+  return g;
+}
+
 // --------------------------------------------------------------------- labels
 export function makeLabel(title, sub, accent = '#4ade80', hp = null) {
   const c = document.createElement('canvas');

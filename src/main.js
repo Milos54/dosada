@@ -9,9 +9,10 @@ import { FX } from './fx.js';
 import * as audio from './audio.js';
 import { connectAis } from './ais.js';
 import { createNet } from './net.js';
-import { RemoteSurfers, RocketViews, setSurferLabel } from './views.js';
+import { RemoteSurfers, RocketViews, NetViews, setSurferLabel } from './views.js';
+import { makeNetWrap } from './models.js';
 import { FLAVOUR, typeLabel } from './sim/boatdata.js';
-import { STEP, stepPlayer, spawnPose } from './sim/step.js';
+import { STEP, stepPlayer, spawnPose, NET_COOLDOWN, SMUGGLER } from './sim/step.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -87,9 +88,15 @@ addEventListener('resize', () => {
 });
 
 // ------------------------------------------------------------------ state
-let world, boats, player, remotes, rocketViews;
-const state = { mode: 'loading', score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0, best: Number(localStorage.getItem('dosada-best') || 0) };
-const input = { up: false, down: false, left: false, right: false, boost: false, fire: false };
+let world, boats, player, remotes, rocketViews, netViews, playerWrap;
+const state = { mode: 'loading', score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0, goals: 0, netCool: 0, best: Number(localStorage.getItem('dosada-best') || 0) };
+const input = { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false };
+// The server's game mode and its current goal, from the latest snapshot.
+let gameMode = null;
+let lastSpawnN = null; // the server bumps spawnN when it respawns us (Smuggler Run does it on its own)
+let deadNoted = false;
+let beacon = null; // Kotor port marker for Smuggler Run
+const isSmuggler = () => gameMode?.id === 'smuggler';
 let feedStatus = { state: 'connecting', msg: 'Connecting to AIS relay…' };
 const history = [];
 let seq = 0;
@@ -137,7 +144,10 @@ $('pname').addEventListener('input', () => $('pname').classList.remove('bad'));
   boats = new BoatPuppets(scene, fx);
   remotes = new RemoteSurfers(scene);
   rocketViews = new RocketViews(scene, fx);
+  netViews = new NetViews(scene);
   player = new Player(scene);
+  playerWrap = makeNetWrap();
+  player.group.add(playerWrap);
   respawnPlayer();
 
   $('loading').classList.add('hidden');
@@ -218,7 +228,9 @@ function start() {
   net.send({ type: 'play', name });
   lockMouse();
   $('mousehint').classList.toggle('hidden', mouseLocked());
-  msg('Disrupt the traffic. The bazooka only reaches ~150 m, so get close.', 'big', 5000);
+  if (isSmuggler()) msg('📦 SMUGGLER RUN: one player smuggles into Kotor, everyone else is police.', 'big', 6000);
+  else if (gameMode?.id === 'bounty') msg('🎯 BOUNTY: sink the target boat before anyone else. <kbd>F</kbd> throws a net at rivals.', 'big', 6000);
+  else msg('Disrupt the traffic. The bazooka only reaches ~150 m, so get close.', 'big', 5000);
 }
 function restart() {
   acceptTick = (net.latest?.tick || 0) + 1;
@@ -237,7 +249,7 @@ $('gobtn').onclick = start;
 $('againbtn').onclick = restart;
 
 // ------------------------------------------------------------------ input
-const KEYMAP = { KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right', ShiftLeft: 'boost', ShiftRight: 'boost', Space: 'fire' };
+const KEYMAP = { KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right', ShiftLeft: 'boost', ShiftRight: 'boost', Space: 'fire', KeyF: 'net', KeyE: 'act' };
 addEventListener('keydown', (e) => {
   if (KEYMAP[e.code]) {
     input[KEYMAP[e.code]] = true;
@@ -298,6 +310,7 @@ addEventListener('blur', () => {
 // ------------------------------------------------------------------ net + weapons
 function reconcile(snap) {
   if (!player || !world) return;
+  if (snap.mode) gameMode = snap.mode;
   if ((snap.tick || 0) < acceptTick) return;
   const me = (snap.players || []).find((p) => p.id === net.id);
   if (!me) return;
@@ -306,6 +319,19 @@ function reconcile(snap) {
   state.combo = me.combo || 0;
   state.comboT = me.comboT || 0;
   state.kills = me.kills || 0;
+  state.goals = me.goals || 0;
+  state.netCool = me.netCool || 0;
+  player.role = me.role || '';
+  player.disguise = me.disguise || null;
+  if (me.spawnN != null && me.spawnN !== lastSpawnN) {
+    // Placed again by the server: drop predictions made from the old spot.
+    if (lastSpawnN !== null) {
+      history.length = 0;
+      deadNoted = false;
+      camPos.set(me.x, 8, me.z + 20);
+    }
+    lastSpawnN = me.spawnN;
+  }
   player.health = me.hp;
   player.ammo = me.ammo;
   player.reload = me.reload || 0;
@@ -319,6 +345,9 @@ function reconcile(snap) {
   }
   const sim = motionFrom(me);
   for (const inp of history) stepPlayer(sim, STEP, inp, world);
+  // Only the server knows when a net lands, so always take its slow timer (and the refuels).
+  player.netT = sim.netT;
+  player.fuel = sim.fuel;
   const err = Math.hypot(sim.x - player.x, sim.z - player.z);
   const herr = Math.abs(angleDiff(sim.h, player.h));
   if (err > 1 || herr > 0.35) copyMotion(player, sim);
@@ -332,6 +361,8 @@ function copyMotion(p, s) {
   p.kx = s.kx || 0;
   p.kz = s.kz || 0;
   if (s.boost != null) p.boost = s.boost;
+  p.netT = s.netT || 0;
+  p.fuel = s.fuel ?? 1;
 }
 function motionFrom(me) {
   return {
@@ -352,6 +383,10 @@ function motionFrom(me) {
     alive: !!me.alive,
     aimYaw: me.aimYaw || 0,
     boosting: false,
+    netT: me.netT || 0,
+    role: me.role || '',
+    fuel: me.fuel ?? 1,
+    disguise: me.disguise || null,
   };
 }
 
@@ -364,8 +399,101 @@ function muzzleFx() {
   audio.launch();
 }
 
+const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const goalText = (g) => `${esc(g.name)} (${esc(g.label || typeLabel(g.kind))}) ${esc(g.place)}`;
+
+function onGoalEvent(ev) {
+  if (ev.reason === 'won') {
+    if (ev.by === net.id) {
+      msg(`🏆 TARGET DOWN! You got ${esc(ev.done.name)}. Goal points: ${ev.goals}`, 'big goal', 5000);
+      audio.boom(0.6, 40);
+    } else msg(`🏆 ${esc(ev.byName)} sank the target ${esc(ev.done.name)}`, 'goal', 5000);
+  } else if (ev.reason === 'lost') msg(`${esc(ev.done.name)} slipped away. New target picked.`, 'warn', 3500);
+  if (ev.next) msg(`🎯 New target: ${goalText(ev.next)}`, 'goal', 6000);
+}
+
+function onNetEvent(ev) {
+  const camD = Math.hypot(camera.position.x - ev.x, camera.position.z - ev.z);
+  if (ev.kind === 'netfire') {
+    if (camD < 400) audio.splash();
+  } else if (ev.kind === 'nethit') {
+    fx.splash(ev.x, ev.z, 0.7);
+    if (ev.target === net.id) {
+      msg(`🕸 Netted by ${esc(ev.byName)}! Slowed for a few seconds.`, 'warn', 3000);
+      fx.shake += 0.5;
+      audio.splash();
+    } else if (ev.by === net.id) msg(`🕸 You netted ${esc(ev.targetName)}!`, 'big', 2500);
+  } else if (ev.kind === 'netmiss') {
+    fx.splash(ev.x, ev.z, 0.4);
+    if (ev.by === net.id) msg('Net missed.', 'warn', 1500);
+  }
+}
+
+// `e` escapes names: HTML for messages, plain String for textContent.
+function resultText(r, e = esc) {
+  if (!r) return '';
+  const who = e(r.smugglerName);
+  switch (r.reason) {
+    case 'port':
+      return `📦 ${who} reached Kotor port. Smuggler wins!`;
+    case 'civilian':
+      return `🚢 ${e(r.byName)} sank a civilian boat. Smuggler wins!`;
+    case 'busted':
+      return `🚔 ${who} was busted. Police win!`;
+    case 'time':
+      return "⏱ Time's up, the cargo never arrived. Police win!";
+    default:
+      return `${who} left the bay. No winner this round.`;
+  }
+}
+
+function onSmugglerEvent(ev) {
+  const mine = ev.by === net.id,
+    atMe = ev.target === net.id;
+  switch (ev.kind) {
+    case 'round':
+      if (ev.phase === 'start') {
+        if (ev.smuggler === net.id) msg('📦 YOU ARE THE SMUGGLER. Get to Kotor port. <kbd>E</kbd> next to a boat steals it: disguise + full tank.', 'big goal', 8000);
+        else msg(`🚔 You're police. ${esc(ev.smugglerName)} is smuggling into Kotor. Net him (<kbd>F</kbd>), then ram. Don't sink civilians!`, 'big', 8000);
+      } else if (ev.phase === 'end') msg(resultText(ev), 'big goal', 7000);
+      else msg('Waiting for a second player to start Smuggler Run…', 'warn', 5000);
+      break;
+    case 'steal':
+      msg(`🥷 Disguised as ${esc(ev.name)}. Tank refilled. <kbd>E</kbd> to bail out.`, 'big', 4000);
+      break;
+    case 'bail':
+      msg('Back on the jet surf with a full tank.', '', 2500);
+      break;
+    case 'nosteal':
+      msg('No boat close enough. Get right alongside one.', 'warn', 1800);
+      break;
+    case 'exposed':
+      if (player.role === 'smuggler') msg('⚠ Cover blown! The police can see you for 10 s.', 'warn', 3000);
+      else msg(`🚨 Smuggler spotted (${esc(ev.why)})!`, 'goal', 3000);
+      break;
+    case 'bust':
+      fx.splash(ev.x, ev.z, 0.8);
+      if (atMe) {
+        msg(`💥 Rammed by ${esc(ev.byName)}${ev.netted ? ' while netted' : ''}! HP ${ev.hp}`, 'warn', 2500);
+        fx.shake += 0.8;
+      } else if (mine) msg(`💥 Rammed the smuggler${ev.netted ? ' (netted: heavy damage)' : ''}!`, 'big', 2500);
+      audio.boom(0.4, Math.hypot(camera.position.x - ev.x, camera.position.z - ev.z));
+      break;
+    case 'civram':
+      if (mine) msg(`⚠ You rammed a civilian boat (${esc(ev.name)})! Sink one and the police lose.`, 'warn', 3500);
+      break;
+    case 'phit':
+      if (atMe) msg(`🚀 Hit by the smuggler's bazooka!${ev.dead ? ' Back on patrol in 3 s.' : ''}`, 'warn', 2500);
+      else if (mine) msg(`🚀 Hit ${esc(ev.targetName)}${ev.dead ? ', down!' : ''}`, 'big', 2000);
+      break;
+  }
+}
+
 function onGameEvent(ev) {
   if (!fx) return;
+  if (['round', 'steal', 'bail', 'nosteal', 'exposed', 'bust', 'civram', 'phit'].includes(ev.kind)) return onSmugglerEvent(ev);
+  if (ev.kind === 'goal') return onGoalEvent(ev);
+  if (ev.kind === 'netfire' || ev.kind === 'nethit' || ev.kind === 'netmiss') return onNetEvent(ev);
   const camD = (x, z) => Math.hypot(camera.position.x - x, camera.position.z - z);
   if (ev.kind === 'kill') {
     const len = ev.len || 20;
@@ -455,27 +583,157 @@ function updateHud(dt, stats) {
   const stars = Math.ceil(state.heat - 0.01);
   $('heat').innerHTML = '<b>' + '★'.repeat(Math.max(0, stars)) + '</b>' + '★'.repeat(Math.max(0, 5 - stars));
   let s = '';
-  for (let i = 0; i < MAG; i++) s += `<i class="${i < player.ammo && player.reload <= 0 ? '' : 'e'}"></i>`;
-  if (player.reload > 0) s += '<span>RELOADING</span>';
-  ammoEl.innerHTML = s;
-  let best = null,
-    bd = Infinity;
-  for (const b of boats.boats.values()) {
-    if (!b.alive || b.kind === 'police') continue;
-    const d = Math.hypot(b.x - player.x, b.z - player.z) * (b.live ? 0.5 : 1);
-    if (d < bd) {
-      bd = d;
-      best = b;
-    }
+  if (player.role === 'police') s = '<span class="nob">No bazooka: net (F), then ram</span>';
+  else if (player.role === 'smuggler') s = player.cool > 0 ? `<i class="e"></i><span>BAZOOKA ${Math.ceil(player.cool)}s</span>` : '<i></i><span>BAZOOKA READY</span>';
+  else {
+    for (let i = 0; i < MAG; i++) s += `<i class="${i < player.ammo && player.reload <= 0 ? '' : 'e'}"></i>`;
+    if (player.reload > 0) s += '<span>RELOADING</span>';
   }
+  ammoEl.innerHTML = s;
+  updateNetHud();
+  $('fuelwrap').classList.toggle('hidden', player.role !== 'smuggler');
+  if (player.role === 'smuggler') {
+    $('fuel').firstChild.style.width = (player.fuel ?? 1) * 100 + '%';
+    $('fuellbl').textContent = player.disguise ? 'FUEL · in a stolen boat' : player.fuel <= 0 ? 'FUEL · EMPTY, steal a boat (E)' : 'FUEL';
+    $('fuel').classList.toggle('low', (player.fuel ?? 1) < 0.25);
+  }
+  updateActHint();
+  if (isSmuggler()) {
+    smugglerHud();
+    renderBoard();
+    renderFeed();
+    return;
+  }
+  const goal = gameMode?.goal;
+  const goalBoat = goal ? boats.boats.get(goal.boatId) : null;
+  let best = goalBoat && goalBoat.alive ? goalBoat : null,
+    bd = Infinity;
+  if (!best)
+    for (const b of boats.boats.values()) {
+      if (!b.alive || b.kind === 'police') continue;
+      const d = Math.hypot(b.x - player.x, b.z - player.z) * (b.live ? 0.5 : 1);
+      if (d < bd) {
+        bd = d;
+        best = b;
+      }
+    }
   if (best) {
     const d = Math.hypot(best.x - player.x, best.z - player.z);
     const rel = angleDiff(bearingOf(player.x, player.z, best.x, best.z), player.h);
     $('arrow').style.transform = `rotate(${rel}rad)`;
-    $('arrow').style.color = best.live ? '#4ade80' : '#fbbf24';
-    $('tname').textContent = `${best.name} · ${d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m'}${best.live ? ' · LIVE' : ''}`;
+    $('arrow').style.color = best === goalBoat ? '#f43f5e' : best.live ? '#4ade80' : '#fbbf24';
+    $('tname').textContent = best === goalBoat ? `TARGET · ${fmtD(d)}` : `${best.name} · ${fmtD(d)}${best.live ? ' · LIVE' : ''}`;
   }
+  const gEl = $('goal');
+  if (goal) {
+    gEl.classList.remove('hidden');
+    $('goaltxt').textContent = `${goal.name} (${goal.label || typeLabel(goal.kind)}) ${goal.place}${goal.live ? ' · LIVE' : ''}`;
+  } else if (gameMode?.id === 'bounty') {
+    gEl.classList.remove('hidden');
+    $('goaltxt').textContent = 'Picking a target…';
+  } else gEl.classList.add('hidden');
+  $('goallbl').textContent = '🎯 TARGET';
+  renderBoard();
   renderFeed();
+}
+
+const fmtD = (d) => (d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m');
+const fmtTime = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+
+function pointArrow(x, z, color, text) {
+  const rel = angleDiff(bearingOf(player.x, player.z, x, z), player.h);
+  $('arrow').style.transform = `rotate(${rel}rad)`;
+  $('arrow').style.color = color;
+  $('tname').textContent = text;
+}
+
+function smugglerHud() {
+  const m = gameMode;
+  $('goal').classList.remove('hidden');
+  const set = (lbl, txt) => {
+    $('goallbl').textContent = lbl;
+    $('goaltxt').textContent = txt;
+  };
+  if (m.phase === 'waiting') {
+    set('📦 SMUGGLER RUN', 'Waiting for a second player…');
+    $('tname').textContent = 'Free roam until someone joins';
+    return;
+  }
+  if (m.phase === 'over') {
+    set('ROUND OVER', resultText(m.result, String) + ' Next round starting…');
+    return;
+  }
+  const clock = fmtTime(m.timeLeft || 0);
+  if (player.role === 'smuggler' && m.port) {
+    const d = Math.hypot(m.port.x - player.x, m.port.z - player.z);
+    set('📦 SMUGGLER', `Reach Kotor port · ${fmtD(d)} · ${clock}${player.disguise ? ' · disguised' : ''}${m.exposed ? ' · SPOTTED' : ''}`);
+    pointArrow(m.port.x, m.port.z, '#fbbf24', `KOTOR PORT · ${fmtD(d)}`);
+  } else {
+    const q = m.quarry;
+    const who = m.smugglerName || 'the smuggler';
+    if (q) {
+      const d = Math.hypot(q.x - player.x, q.z - player.z);
+      set('🚔 POLICE', q.seen ? `Stop ${who} · ${fmtD(d)} · ${clock}` : `${who} vanished ${q.age}s ago, probably in a boat · ${clock}`);
+      pointArrow(q.x, q.z, q.seen ? '#f43f5e' : '#94a3b8', q.seen ? `SMUGGLER · ${fmtD(d)}` : `LAST SEEN · ${fmtD(d)}`);
+    } else set('🚔 POLICE', `Find ${who} before he reaches Kotor · ${clock}`);
+  }
+}
+
+// "E: steal …" when the smuggler is alongside a boat, "E: bail out" when he's driving one.
+function nearestStealable() {
+  let best = null,
+    bd = Infinity;
+  for (const b of boats.boats.values()) {
+    if (!b.alive || b.kind === 'police' || b.smuggler) continue;
+    const dx = player.x - b.x,
+      dz = player.z - b.z;
+    if (Math.abs(dx) > 300 || Math.abs(dz) > 300) continue;
+    const fx = Math.sin(b.h),
+      fz = -Math.cos(b.h);
+    const gap = Math.max(Math.abs(dx * fx + dz * fz) - b.len / 2, Math.abs(dx * -fz + dz * fx) - b.beam / 2, 0);
+    if (gap < SMUGGLER.stealRange && gap < bd) {
+      bd = gap;
+      best = b;
+    }
+  }
+  return best;
+}
+function updateActHint() {
+  const el = $('acthint');
+  let txt = '';
+  if (isSmuggler() && gameMode.phase === 'live' && player.role === 'smuggler' && player.alive) {
+    if (player.disguise) txt = '<kbd>E</kbd> bail out onto the jet surf (full tank)';
+    else {
+      const b = nearestStealable();
+      if (b) txt = `<kbd>E</kbd> steal ${esc(b.name)}`;
+    }
+  }
+  el.innerHTML = txt;
+  el.classList.toggle('hidden', !txt);
+}
+
+function updateNetHud() {
+  $('netwrap').classList.toggle('hidden', player.role === 'smuggler');
+  const ready = state.netCool <= 0;
+  $('netbar').firstChild.style.width = (ready ? 100 : (1 - state.netCool / NET_COOLDOWN) * 100) + '%';
+  $('netlbl').textContent = ready ? 'NET READY · F' : `NET ${Math.ceil(state.netCool)}s`;
+  $('netlbl').classList.toggle('ready', ready);
+  $('netted').classList.toggle('hidden', !(player.netT > 0 && player.alive));
+}
+
+function renderBoard() {
+  const el = $('board');
+  if (gameMode?.id !== 'bounty' && !isSmuggler()) {
+    el.classList.add('hidden');
+    return;
+  }
+  // The roster lists everyone, even a smuggler the police can't currently see.
+  const icon = { smuggler: '📦 ', police: '🚔 ' };
+  const list = [...(gameMode.roster || net.latest?.players || [])].sort((a, b) => (b.goals || 0) - (a.goals || 0) || String(a.name).localeCompare(String(b.name)));
+  el.classList.remove('hidden');
+  el.innerHTML =
+    `<div class="bh">${isSmuggler() ? 'ROUNDS WON' : 'GOALS'}</div>` +
+    list.map((p) => `<div class="${p.id === net.id ? 'me' : ''}"><span>${icon[p.role] || ''}${esc(p.name || p.id)}</span><b>${p.goals || 0}</b></div>`).join('');
 }
 function bearingOf(x1, z1, x2, z2) {
   return Math.atan2(x2 - x1, -(z2 - z1));
@@ -512,16 +770,40 @@ function drawMinimap() {
     const x = S / 2 + (b.x - player.x) * k,
       y = S / 2 + (b.z - player.z) * k;
     if (x < -5 || y < -5 || x > S + 5 || y > S + 5) continue;
-    mm.fillStyle = !b.alive ? '#555' : b.kind === 'police' ? '#60a5fa' : b.live ? '#4ade80' : '#fbbf24';
+    mm.fillStyle = !b.alive ? '#555' : b.smuggler ? '#f43f5e' : b.kind === 'police' ? '#60a5fa' : b.live ? '#4ade80' : '#fbbf24';
     const r = Math.max(2.5, Math.min(7, b.len * k * 0.6 + 2));
     mm.beginPath();
     mm.arc(x, y, r, 0, Math.PI * 2);
     mm.fill();
   }
+  // A ring for something you're after; off the map it's pinned to the rim so you know which way to go.
+  const ring = (wx, wz, color, dashed = false) => {
+    let x = S / 2 + (wx - player.x) * k,
+      y = S / 2 + (wz - player.z) * k;
+    const off = Math.hypot(x - S / 2, y - S / 2);
+    const edge = S / 2 - 9;
+    if (off > edge) {
+      x = S / 2 + ((x - S / 2) / off) * edge;
+      y = S / 2 + ((y - S / 2) / off) * edge;
+    }
+    mm.strokeStyle = color;
+    mm.lineWidth = 3;
+    mm.setLineDash(dashed ? [3, 3] : []);
+    mm.beginPath();
+    mm.arc(x, y, 7 + Math.sin(performance.now() / 180) * 1.5, 0, Math.PI * 2);
+    mm.stroke();
+    mm.setLineDash([]);
+    mm.lineWidth = 1;
+  };
+  const gb = gameMode?.goal ? boats.boats.get(gameMode.goal.boatId) : null;
+  if (gb && gb.alive) ring(gb.x, gb.z, '#f43f5e');
+  if (isSmuggler() && gameMode.port) ring(gameMode.port.x, gameMode.port.z, '#fbbf24');
+  const q = isSmuggler() ? gameMode.quarry : null;
+  if (q) ring(q.x, q.z, q.seen ? '#f43f5e' : '#94a3b8', !q.seen);
   for (const v of remotes.map.values()) {
     const x = S / 2 + (v.group.position.x - player.x) * k,
       y = S / 2 + (v.group.position.z - player.z) * k;
-    mm.fillStyle = '#67e8f9';
+    mm.fillStyle = v.role === 'smuggler' ? '#f43f5e' : v.role === 'police' ? '#60a5fa' : '#67e8f9';
     mm.fillRect(x - 3, y - 3, 6, 6);
   }
   mm.strokeStyle = 'rgba(255,255,255,.35)';
@@ -560,7 +842,7 @@ function updateCamera(dt, t) {
     return;
   }
   const sp = Math.max(0, player.speed);
-  const back = 13 + sp * 0.07;
+  const back = 13 + sp * 0.07 + (player.disguise ? player.disguise.len * 0.9 : 0);
   const p = look.pitch + 0.12;
   const flat = back * Math.cos(p);
   desired.set(player.x - f.x * flat, Math.max(1.4, 2.5 + back * Math.sin(p)), player.z - f.z * flat);
@@ -613,7 +895,7 @@ function stepLocal(dt, playing) {
   if (playing) updateLook(dt);
   physAcc += dt;
   let n = 0;
-  const pin = playing ? input : { up: false, down: false, left: false, right: false, boost: false, fire: false };
+  const pin = playing ? input : { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false };
   while (physAcc >= STEP && n < 4) {
     physAcc -= STEP;
     n++;
@@ -627,6 +909,8 @@ function stepLocal(dt, playing) {
         right: !!pin.right,
         boost: !!pin.boost,
         fire: !!pin.fire,
+        net: !!pin.net,
+        act: !!pin.act,
         aimYaw: player.aimYaw || 0,
       };
       history.push(rec);
@@ -636,8 +920,9 @@ function stepLocal(dt, playing) {
     const keep = { ammo: player.ammo, reload: player.reload, cool: player.cool, health: player.health, alive: player.alive, hurtT: player.hurtT };
     stepPlayer(player, STEP, pin, world);
     Object.assign(player, keep);
-    if (playing && pin.fire && performance.now() >= nextShot && player.ammo > 0 && player.reload <= 0 && player.alive) {
-      nextShot = performance.now() + 350;
+    const armed = player.role === 'smuggler' ? player.cool <= 0 : player.role !== 'police';
+    if (playing && pin.fire && armed && performance.now() >= nextShot && player.ammo > 0 && player.reload <= 0 && player.alive) {
+      nextShot = performance.now() + (player.role === 'smuggler' ? SMUGGLER.rocketCool * 1000 : 350);
       justFired = true;
     }
   }
@@ -660,7 +945,10 @@ renderer.setAnimationLoop(() => {
   const playing = state.mode === 'play';
   stepLocal(dt, playing);
   player.pose(dt, t, playing ? input : null, Math.min(physAcc, STEP));
-  if (myName) playerTag = setSurferLabel(player.group, playerTag, myName, player.health);
+  player.setDisguise(player.disguise);
+  if (myName) playerTag = setSurferLabel(player.group, playerTag, myName, player.health, player.role || '');
+  if (playerTag) playerTag.sprite.visible = !player.disguise;
+  updateBeacon(t);
   if (justFired) {
     justFired = false;
     muzzleFx();
@@ -673,6 +961,9 @@ renderer.setAnimationLoop(() => {
   remotes.apply(view.players, dt, t, net.id);
   const rockets = (rocketSample.rockets || []).filter((r) => !deadRockets.has(r.id));
   rocketViews.apply(rockets, dt);
+  netViews.apply(view.nets || [], dt);
+  boats.goalId = gameMode?.goal?.boatId || null;
+  playerWrap.visible = player.alive && player.netT > 0;
   if (net.latest) {
     const live = new Set((net.latest.rockets || []).map((r) => r.id));
     for (const id of deadRockets) if (!live.has(id)) deadRockets.delete(id);
@@ -700,7 +991,13 @@ renderer.setAnimationLoop(() => {
     updateHud(dt, boatStats());
     if (frame % 3 === 0) drawMinimap();
   }
-  if (playing && !player.alive) {
+  if (playing && !player.alive && isSmuggler()) {
+    // Smuggler Run brings everyone back on its own: no game-over screen.
+    if (!deadNoted) {
+      deadNoted = true;
+      if (player.role === 'police') msg('Washed up. Back on patrol in 3 s.', 'warn', 3000);
+    }
+  } else if (playing && !player.alive) {
     state.mode = 'over';
     const generation = ++overGen;
     $('cross').style.display = 'none';
@@ -712,13 +1009,35 @@ renderer.setAnimationLoop(() => {
     }
     setTimeout(() => {
       if (generation !== overGen || state.mode !== 'over') return;
-      $('overtxt').innerHTML = `Score <b>${state.score.toLocaleString()}</b> · ${state.kills} boats sunk<br>Best: ${state.best.toLocaleString()}`;
+      const goalsTxt = gameMode?.id === 'bounty' ? `<br>Goal points: <b>${state.goals}</b> (kept when you paddle back out)` : '';
+      $('overtxt').innerHTML = `Score <b>${state.score.toLocaleString()}</b> · ${state.kills} boats sunk<br>Best: ${state.best.toLocaleString()}${goalsTxt}`;
       $('over').classList.remove('hidden');
     }, 1200);
   }
   frame++;
   renderer.render(scene, camera);
 });
+
+// Kotor port in Smuggler Run: a gold light column and a ring on the water, seen from across the bay.
+function updateBeacon(t) {
+  const port = isSmuggler() ? gameMode.port : null;
+  if (!port) {
+    if (beacon) beacon.visible = false;
+    return;
+  }
+  if (!beacon) {
+    beacon = new THREE.Group();
+    const mat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.28, depthWrite: false, fog: false });
+    beacon.add(new THREE.Mesh(new THREE.CylinderGeometry(6, 6, 600, 16, 1, true), mat).translateY(300));
+    const ring = new THREE.Mesh(new THREE.RingGeometry(port.r - 4, port.r, 64).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }));
+    ring.position.y = 0.3;
+    beacon.add(ring);
+    scene.add(beacon);
+  }
+  beacon.visible = true;
+  beacon.position.set(port.x, 0, port.z);
+  beacon.children[0].material.opacity = 0.22 + Math.sin(t * 2) * 0.08;
+}
 
 // ------------------------------------------------------------------ helpers
 function makeWaterNormals(size = 256) {
