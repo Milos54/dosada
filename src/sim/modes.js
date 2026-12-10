@@ -10,12 +10,19 @@
 //   snapshot()                    small JSON blob sent to every client in each snap
 // Optional hooks a mode can add to change the rules (see game.js and smuggler.js):
 //   spawnFor, canRespawn, canFire, fireCooldown, canNet, netCooldown, netHits, canSee,
-//   onNetHit, onFire, onAct, rocketHitsPlayer, onPlayerHit, onLeave, viewFor; flags heat, policeRam.
+//   onNetHit, onFire, onAct, rocketHitsPlayer, onPlayerHit, onLeave, viewFor, pins; flags heat, policeRam.
 import { placeOf } from './places.js';
 import { typeLabel } from './boatdata.js';
 import { createSmugglerMode } from './smuggler.js';
 
 export const DEFAULT_MODE = 'bounty';
+
+// What the lobby offers, in this order.
+export const MODE_LIST = [
+  { id: 'bounty', name: 'Bounty', desc: 'Everyone hunts the same named boat. First to sink it scores a goal point.' },
+  { id: 'smuggler', name: 'Smuggler Run', desc: 'One player smuggles into Kotor, everyone else is police. Needs 2+ players.' },
+  { id: 'free', name: 'Free roam', desc: 'No shared goal. Just disrupt the traffic.' },
+];
 
 export function createMode(id, ctx) {
   const make = MODES[id] || MODES[DEFAULT_MODE];
@@ -76,6 +83,7 @@ const MODES = {
     return {
       id: 'bounty',
       name: 'Bounty',
+      pins: (b) => !!goal && b.id === goal.boatId,
       reset() {
         goal = null;
         retryT = 0;

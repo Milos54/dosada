@@ -4,7 +4,7 @@ Ideas we want but haven't built yet. Newest at the bottom.
 
 ## Rooms
 
-Right now the server runs one shared bay for everyone (8 players max), and the game mode is fixed at startup by `GAME_MODE` in `.env`. Changing modes means restarting the server, and two groups can't play different modes at the same time.
+Right now the server runs one shared bay for everyone (8 players max), and everyone plays the mode picked in the lobby. Two groups can't play different modes at the same time.
 
 Rooms would fix that: each room is its own game with its own players, boats, and mode.
 

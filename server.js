@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { startAisTrail } from './aistrail.js';
+import { startOpenWaters } from './openwaters.js';
 import { createGame } from './src/sim/game.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -16,8 +17,9 @@ loadDotEnv(path.join(__dirname, '.env'));
 
 const PORT = Number(process.env.PORT || 5173);
 const KEY = (process.env.AISSTREAM_API_KEY || '').trim();
-// live vessel source: 'aistrail' (default, no key), 'aisstream' (needs AISSTREAM_API_KEY) or 'none'
-const PROVIDER = (process.env.AIS_PROVIDER || (KEY ? 'aisstream' : 'aistrail')).toLowerCase();
+// live vessel source: 'openwaters' (default, no key), 'aistrail' (no key, Nordic waters only),
+// 'aisstream' (needs AISSTREAM_API_KEY) or 'none'
+const PROVIDER = (process.env.AIS_PROVIDER || (KEY ? 'aisstream' : 'openwaters')).toLowerCase();
 const PROD = process.argv.includes('--prod') || process.env.NODE_ENV === 'production';
 // Boka Kotorska + the approach from the open sea
 const BBOX = { south: 42.36, north: 42.54, west: 18.48, east: 18.8 };
@@ -70,7 +72,7 @@ async function getCoastline() {
 // ---------------------------------------------------------------- AIS relay
 const vessels = new Map(); // mmsi -> record
 const ais = { state: PROVIDER === 'none' || (PROVIDER === 'aisstream' && !KEY) ? 'nokey' : 'connecting', msg: '', count: 0, lastAt: 0, error: '', attribution: '' };
-const SOURCE_NAME = { aistrail: 'AIS Trail', aisstream: 'aisstream.io' }[PROVIDER] || 'none';
+const SOURCE_NAME = { openwaters: 'Open Waters AIS', aistrail: 'AIS Trail', aisstream: 'aisstream.io' }[PROVIDER] || 'none';
 let aisSocket = null;
 let backoff = 2000;
 
@@ -150,7 +152,8 @@ function setDims(v, d) {
 }
 
 function connectAis() {
-  if (PROVIDER === 'aistrail') return connectAisTrail();
+  if (PROVIDER === 'aistrail') return connectPoller(startAisTrail);
+  if (PROVIDER === 'openwaters') return connectPoller(startOpenWaters);
   if (PROVIDER !== 'aisstream' || !KEY) return;
   ais.state = 'connecting';
   const ws = new WebSocket('wss://stream.aisstream.io/v0/stream');
@@ -193,8 +196,9 @@ function connectAis() {
   });
 }
 
-function connectAisTrail() {
-  startAisTrail(
+// Providers we poll (AIS Trail, Open Waters) hand over a whole vessel list each time.
+function connectPoller(start) {
+  start(
     BBOX,
     (list) => {
       ais.count += list.length;
@@ -308,7 +312,7 @@ if (!PROD) {
 
 const wss = new WebSocketServer({ noServer: true });
 const gameWss = new WebSocketServer({ noServer: true });
-// GAME_MODE picks the rules for the shared bay: 'bounty' (default) or 'free'. See src/sim/modes.js.
+// The bay opens in the lobby; players pick the mode there. GAME_MODE only sets which one is picked first.
 const game = createGame(vesselList, (process.env.GAME_MODE || '').trim().toLowerCase() || undefined);
 server.on('upgrade', (req, socket, head) => {
   const pathName = (req.url || '').split('?')[0];

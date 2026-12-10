@@ -11,7 +11,7 @@ export function createNet() {
   let retry = 2000;
   const snaps = [];
   let latest = null;
-  const handlers = { welcome: () => {}, snap: () => {}, event: () => {}, full: () => {} };
+  const handlers = { welcome: () => {}, snap: () => {}, event: () => {}, full: () => {}, lobby: () => {}, chat: () => {} };
 
   function send(obj) {
     if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
@@ -46,6 +46,8 @@ export function createNet() {
         while (snaps.length > 2 && now - snaps[0].t > 500) snaps.shift();
         handlers.snap(m);
       } else if (m.type === 'event') handlers.event(m);
+      else if (m.type === 'lobby') handlers.lobby(m);
+      else if (m.type === 'chat') handlers.chat(m);
     };
     sock.onclose = () => {
       ws = null;

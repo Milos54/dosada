@@ -158,17 +158,28 @@ function findVesselArray(x, depth = 0) {
   return null;
 }
 
+// An empty reply ("results": []) has no mmsi to recognise, so also accept a list under a usual name.
+function findNamedList(x, depth = 0) {
+  if (depth > 3 || !x || typeof x !== 'object' || Array.isArray(x)) return null;
+  for (const [k, v] of Object.entries(x)) if (Array.isArray(v) && /^(results|vessels|ships|items|data|positions)$/i.test(k)) return v;
+  for (const v of Object.values(x)) {
+    const r = findNamedList(v, depth + 1);
+    if (r) return r;
+  }
+  return null;
+}
+
 export function normalise(result) {
   // MCP results: structuredContent (preferred) or content[] with JSON text
   let payload = result?.structuredContent;
-  let vesselsRaw = payload ? findVesselArray(payload) : null;
+  let vesselsRaw = payload ? findVesselArray(payload) || findNamedList(payload) : null;
   let attribution = '';
   if (!vesselsRaw && Array.isArray(result?.content)) {
     for (const c of result.content) {
       if (c.type !== 'text' || !c.text) continue;
       try {
         const j = JSON.parse(c.text);
-        const found = vesselsRaw ? null : findVesselArray(j);
+        const found = vesselsRaw ? null : findVesselArray(j) || findNamedList(j);
         if (found) {
           vesselsRaw = found;
           payload = j;
@@ -180,7 +191,7 @@ export function normalise(result) {
   }
   if (payload && typeof payload === 'object') {
     const a = payload.attribution ?? payload.sources ?? payload.source ?? payload.credits;
-    if (a && !attribution) attribution = Array.isArray(a) ? a.map((s) => (typeof s === 'string' ? s : s.name || s.title || '')).filter(Boolean).join(', ') : String(a.name || a);
+    if (a && !attribution) attribution = Array.isArray(a) ? a.map((s) => (typeof s === 'string' ? s : s.name || s.title || s.text || s.source || '')).filter(Boolean).join(', ') : String(a.name || a);
   }
   const out = [];
   for (const raw of vesselsRaw || []) {

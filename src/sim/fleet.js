@@ -4,6 +4,14 @@ import { SPEED, DIMS, SIM_NAMES, SIM_MIX, classify, hitsForLength, pointsFor, to
 
 let seq = 1;
 
+// Traffic density: the base simulated count, extra per player on the water, and a hard cap.
+// Each player wants NEAR_WANT boats within NEAR metres; boats farther than FAR from everyone get recycled.
+const PER_PLAYER = 6;
+const SIM_CAP = 48;
+const NEAR = 2500;
+const NEAR_WANT = 8;
+const FAR = 5000;
+
 export class Fleet {
   constructor(world, rng) {
     this.world = world;
@@ -13,6 +21,7 @@ export class Fleet {
     this.stolen = new Map(); // boats a smuggler is driving: out of the fleet until released
     this.respawns = [];
     this.simTarget = 14;
+    this.pinned = () => false; // the game marks boats a mode needs kept (the bounty target)
     this.realFerry = false;
     this.ferryRoute = null;
     this.setupFerries();
@@ -212,12 +221,7 @@ export class Fleet {
         events.push({ type: 'event', kind: 'realferry' });
       }
     }
-    const wantSim = Math.max(4, this.simTarget - liveAlive) - this.respawns.length;
-    if (simAlive < wantSim) {
-      const anchor = players.find((p) => p.playing && p.alive) || players[0];
-      if (anchor) this.spawnSim(anchor.x, anchor.z, simAlive > 3);
-      else this.spawnSim(0, 0, false);
-    }
+    this.keepTraffic(players, liveAlive, simAlive);
     this.respawns = this.respawns.filter((r) => {
       if (now < r.at) return true;
       if (r.ferry !== undefined && !this.realFerry) this.spawnFerry(r.ferry);
@@ -250,6 +254,7 @@ export class Fleet {
         if (b.sinkT > 14) this.boats.delete(b.id);
         continue;
       }
+      b.life = (b.life || 0) + dt;
       if (b.live) this.updateLive(b, dt, now);
       else if (b.kind === 'police') {
         const owner = players.find((p) => p.id === b.owner);
@@ -259,6 +264,38 @@ export class Fleet {
       } else if (b.route) this.updateFerry(b, dt);
       else if (b.anchored) b.speed = 0;
       else this.updateWander(b, dt);
+    }
+  }
+
+  // Every surfer should have boats around them, wherever they are in the bay. The neediest player
+  // (fewest boats within NEAR) gets the next one. Simulated boats far from everyone are recycled,
+  // so the boat count is spent where people are. One spawn and one recycle per tick at most.
+  keepTraffic(players, liveAlive, simAlive) {
+    const active = players.filter((p) => p.playing && p.alive);
+    const wantSim = Math.min(SIM_CAP, Math.max(4, this.simTarget + PER_PLAYER * active.length - liveAlive)) - this.respawns.length;
+    let needy = null,
+      fewest = Infinity;
+    for (const p of active) {
+      let n = 0;
+      for (const b of this.boats.values()) if (b.alive && b.kind !== 'police' && Math.abs(b.x - p.x) < NEAR && Math.abs(b.z - p.z) < NEAR && Math.hypot(b.x - p.x, b.z - p.z) < NEAR) n++;
+      if (n < fewest) {
+        fewest = n;
+        needy = p;
+      }
+    }
+    const short = needy && fewest < NEAR_WANT;
+    if (simAlive < wantSim || (short && simAlive < SIM_CAP)) {
+      if (needy) this.spawnSim(needy.x, needy.z, true);
+      else if (players[0]) this.spawnSim(players[0].x, players[0].z, simAlive > 3);
+      else this.spawnSim(0, 0, false);
+    }
+    if (!active.length || (simAlive <= wantSim && !short)) return;
+    for (const b of this.boats.values()) {
+      if (!b.alive || b.live || b.route || b.kind === 'police' || (b.life || 0) < 30 || this.pinned(b)) continue;
+      if (active.every((p) => Math.hypot(b.x - p.x, b.z - p.z) > FAR)) {
+        this.boats.delete(b.id);
+        break;
+      }
     }
   }
 

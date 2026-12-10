@@ -108,9 +108,16 @@ let overGen = 0;
 const deadRockets = new Set();
 
 const net = createNet();
-net.on('welcome', () => {
-  if (state.mode === 'play') net.send({ type: 'play', name: myName });
+// Latest lobby state from the server: phase ('lobby' | 'playing'), picked mode, who's named.
+let lobby = null;
+net.on('welcome', (m) => {
+  // After a reconnect, put our name back so we're in the lobby (or the game) again.
+  if (myName) net.send({ type: 'play', name: myName });
+  chatLog.innerHTML = '';
+  for (const c of m.chat || []) addChat(c);
 });
+net.on('lobby', (m) => onLobby(m));
+net.on('chat', (m) => addChat(m));
 net.on('snap', (snap) => reconcile(snap));
 net.on('event', (ev) => onGameEvent(ev));
 net.on('full', (m) => {
@@ -125,6 +132,9 @@ try {
   if (saved && !BOT) $('pname').value = saved;
 } catch {}
 $('pname').addEventListener('input', () => $('pname').classList.remove('bad'));
+$('pname').addEventListener('keydown', (e) => {
+  if (e.code === 'Enter' || e.code === 'NumpadEnter') start();
+});
 
 (async function boot() {
   let coast = null;
@@ -153,6 +163,7 @@ $('pname').addEventListener('input', () => $('pname').classList.remove('bad'));
   $('loading').classList.add('hidden');
   $('start').classList.remove('hidden');
   state.mode = 'menu';
+  renderStart();
   if (!BOT) $('pname').focus();
   if (world.source === 'fallback') msg('⚠ Could not download the real coastline, so this is a rough sketch of the bay. Restart the server when you are online.', 'warn', 9000);
   net.connect();
@@ -208,6 +219,7 @@ let playerTag = null;
 function readName() {
   return ($('pname').value || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 16);
 }
+// The name button: joins the lobby, or the running game if one is on.
 function start() {
   const name = readName();
   if (!name) {
@@ -221,17 +233,125 @@ function start() {
     sessionStorage.setItem('dosada-name', name);
   } catch {}
   audio.initAudio();
+  net.send({ type: 'play', name });
+  if (lobby?.phase === 'playing') enterPlay();
+  else {
+    joinedLobby = true;
+    renderStart();
+  }
+}
+
+const modeName = (id) => lobby?.modes?.find((m) => m.id === id)?.name || id;
+
+// On the water: either we pressed join mid-game, or someone started the game from the lobby.
+function enterPlay() {
   $('start').classList.add('hidden');
   $('over').classList.add('hidden');
+  $('menu').classList.add('hidden');
+  $('menubtn').classList.remove('hidden');
+  document.body.classList.remove('inmenu');
   $('cross').style.display = 'block';
   state.mode = 'play';
-  net.send({ type: 'play', name });
+  menuOpen = false;
   lockMouse();
   $('mousehint').classList.toggle('hidden', mouseLocked());
-  if (isSmuggler()) msg('📦 SMUGGLER RUN: one player smuggles into Kotor, everyone else is police.', 'big', 6000);
-  else if (gameMode?.id === 'bounty') msg('🎯 BOUNTY: sink the target boat before anyone else. <kbd>F</kbd> throws a net at rivals.', 'big', 6000);
+  const id = lobby?.running || gameMode?.id;
+  if (id === 'smuggler') msg('📦 SMUGGLER RUN: one player smuggles into Kotor, everyone else is police.', 'big', 6000);
+  else if (id === 'bounty') msg('🎯 BOUNTY: sink the target boat before anyone else. <kbd>F</kbd> throws a net at rivals.', 'big', 6000);
   else msg('Disrupt the traffic. The bazooka only reaches ~150 m, so get close.', 'big', 5000);
 }
+
+// Someone stopped the game: off the water and into the lobby, with a clean slate.
+function backToLobby() {
+  overGen++;
+  state.mode = 'menu';
+  menuOpen = false;
+  joinedLobby = true;
+  Object.assign(state, { score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0, goals: 0, netCool: 0 });
+  history.length = 0;
+  deadNoted = false;
+  player.alive = true;
+  player.health = 100;
+  player.ammo = MAG;
+  player.reload = 0;
+  player.role = '';
+  player.disguise = null;
+  Object.keys(input).forEach((k) => (input[k] = false));
+  document.exitPointerLock?.();
+  for (const id of ['over', 'menu', 'mousehint', 'menubtn', 'acthint']) $(id).classList.add('hidden');
+  $('cross').style.display = 'none';
+  $('start').classList.remove('hidden');
+  renderStart();
+}
+
+let joinedLobby = false;
+function onLobby(m) {
+  const prev = lobby;
+  lobby = m;
+  const meIn = m.players.some((p) => p.id === net.id);
+  if (m.phase === 'playing' && prev?.phase !== 'playing' && state.mode === 'menu' && meIn && joinedLobby && player) enterPlay();
+  else if (m.phase === 'lobby' && (state.mode === 'play' || state.mode === 'over')) backToLobby();
+  renderStart();
+  if (menuOpen) renderMenu();
+}
+
+function renderStart() {
+  if (state.mode !== 'menu') return;
+  document.body.classList.add('inmenu');
+  const inLobby = lobby?.phase === 'lobby' && joinedLobby && lobby.players.some((p) => p.id === net.id);
+  $('namestep').classList.toggle('hidden', inLobby);
+  $('lobby').classList.toggle('hidden', !inLobby);
+  if (!lobby) return;
+  if (!inLobby) {
+    const n = lobby.players.length;
+    if (lobby.phase === 'playing') {
+      $('gobtn').textContent = 'JOIN GAME';
+      $('namehint').textContent = `${modeName(lobby.running)} is on with ${n} player${n === 1 ? '' : 's'}. You'll paddle straight in.`;
+    } else {
+      $('gobtn').textContent = 'JOIN LOBBY';
+      $('namehint').textContent = n ? `${n} in the lobby: ${lobby.players.map((p) => p.name).join(', ')}` : 'Shown above your board, with your health.';
+    }
+    return;
+  }
+  $('lobbycount').textContent = `· ${lobby.players.length}/${lobby.max}`;
+  $('lobbyplayers').innerHTML = lobby.players.map((p) => `<span class="${p.id === net.id ? 'me' : ''}">${esc(p.name)}</span>`).join('');
+  $('modes').innerHTML = lobby.modes
+    .map((m) => `<button class="modebtn${m.id === lobby.mode ? ' sel' : ''}" data-mode="${esc(m.id)}"><b>${esc(m.name)}</b><small>${esc(m.desc)}</small></button>`)
+    .join('');
+  $('startbtn').textContent = `START ${modeName(lobby.mode).toUpperCase()}`;
+}
+$('modes').addEventListener('click', (e) => {
+  const b = e.target.closest('.modebtn');
+  if (b) net.send({ type: 'mode', mode: b.dataset.mode });
+});
+$('startbtn').onclick = () => {
+  audio.initAudio();
+  net.send({ type: 'start' });
+};
+
+// ------------------------------------------------------------------ in-game menu
+let menuOpen = false;
+function renderMenu() {
+  const n = lobby?.players.filter((p) => p.inGame).length || 0;
+  $('menumode').textContent = `${modeName(lobby?.running || gameMode?.id)} · ${n} on the water. The game keeps running while this is open.`;
+}
+function openMenu() {
+  if (state.mode !== 'play' && state.mode !== 'over') return;
+  menuOpen = true;
+  Object.keys(input).forEach((k) => (input[k] = false));
+  document.exitPointerLock?.();
+  renderMenu();
+  $('menu').classList.remove('hidden');
+}
+function closeMenu() {
+  menuOpen = false;
+  $('menu').classList.add('hidden');
+  if (state.mode === 'play') lockMouse();
+}
+$('menubtn').onclick = openMenu;
+$('resumebtn').onclick = closeMenu;
+$('stopbtn').onclick = () => net.send({ type: 'stop' });
+
 function restart() {
   acceptTick = (net.latest?.tick || 0) + 1;
   overGen++;
@@ -250,18 +370,77 @@ $('againbtn').onclick = restart;
 
 // ------------------------------------------------------------------ input
 const KEYMAP = { KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right', ShiftLeft: 'boost', ShiftRight: 'boost', Space: 'fire', KeyF: 'net', KeyE: 'act' };
+const typing = () => ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName);
 addEventListener('keydown', (e) => {
+  // Text fields handle their own keys; WASD in the chat or name box mustn't steer.
+  if (typing()) return;
+  const enter = e.code === 'Enter' || e.code === 'NumpadEnter';
+  if (enter) {
+    e.preventDefault();
+    if (state.mode === 'menu' && !$('namestep').classList.contains('hidden')) start();
+    else openChat();
+    return;
+  }
+  if (e.code === 'Escape') {
+    if (menuOpen) closeMenu();
+    else openMenu();
+    return;
+  }
+  if (menuOpen) return;
   if (KEYMAP[e.code]) {
     input[KEYMAP[e.code]] = true;
     e.preventDefault();
   }
-  if (e.code === 'Enter' && state.mode === 'menu') start();
   if (e.code === 'KeyR' && state.mode === 'over') restart();
   if (e.code === 'KeyM') msg(audio.toggleMute() ? '🔇 Muted' : '🔊 Sound on');
+  if (e.code === 'KeyC') look.yaw = 0;
 });
 addEventListener('keyup', (e) => {
   if (KEYMAP[e.code]) input[KEYMAP[e.code]] = false;
 });
+
+// ------------------------------------------------------------------ chat
+const chatLog = $('chatlog');
+const chatIn = $('chatin');
+function openChat() {
+  Object.keys(input).forEach((k) => (input[k] = false));
+  chatIn.focus();
+}
+chatIn.addEventListener('focus', () => Object.keys(input).forEach((k) => (input[k] = false)));
+chatIn.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+    const text = chatIn.value.trim();
+    if (text) net.send({ type: 'chat', text });
+    chatIn.value = '';
+    chatIn.blur();
+    if (state.mode === 'play' && !menuOpen) lockMouse();
+  } else if (e.code === 'Escape') {
+    chatIn.value = '';
+    chatIn.blur();
+  }
+});
+function addChat(m) {
+  const d = document.createElement('div');
+  if (m.system) {
+    d.className = 'sys';
+    d.textContent = m.text;
+  } else {
+    d.className = m.from === net.id ? 'mine' : '';
+    d.innerHTML = `<b>${esc(m.name)}</b> ${esc(m.text)}`;
+  }
+  d.dataset.t = String(performance.now());
+  chatLog.appendChild(d);
+  while (chatLog.children.length > 50) chatLog.firstChild.remove();
+  chatLog.scrollTop = chatLog.scrollHeight;
+}
+// While you're out on the water, chat lines fade after a while unless you're typing.
+setInterval(() => {
+  const quiet = state.mode === 'play' && !menuOpen && document.activeElement !== chatIn;
+  $('chat').classList.toggle('quiet', quiet);
+  const now = performance.now();
+  for (const d of chatLog.children) d.classList.toggle('old', now - Number(d.dataset.t) > 12000);
+}, 500);
 const look = { yaw: 0, pitch: 0.15, idle: 0, drag: false };
 const canvas = renderer.domElement;
 const mouseLocked = () => document.pointerLockElement === canvas;
@@ -270,9 +449,11 @@ function lockMouse() {
     canvas.requestPointerLock()?.catch?.(() => {});
   } catch {}
 }
-document.addEventListener('pointerlockchange', () => $('mousehint').classList.toggle('hidden', mouseLocked() || state.mode !== 'play'));
+document.addEventListener('pointerlockchange', () => $('mousehint').classList.toggle('hidden', mouseLocked() || state.mode !== 'play' || menuOpen));
 addEventListener('mousedown', (e) => {
-  if (state.mode !== 'play') return;
+  // Clicks on the chat, the menu button or an overlay aren't shots.
+  if (state.mode !== 'play' || menuOpen || e.target !== canvas) return;
+  if (document.activeElement === chatIn) chatIn.blur();
   if (e.button === 2) look.drag = true;
   if (e.button === 0) {
     if (!mouseLocked() && e.target === canvas) lockMouse();
@@ -289,9 +470,6 @@ addEventListener('mousemove', (e) => {
   look.yaw = angleDiff(look.yaw + e.movementX * 0.0026, 0);
   look.pitch = clamp(look.pitch + e.movementY * 0.002, -0.22, 0.95);
   look.idle = 0;
-});
-addEventListener('keydown', (e) => {
-  if (e.code === 'KeyC') look.yaw = 0;
 });
 function updateLook(dt) {
   look.idle += dt;

@@ -3,7 +3,7 @@ import { mulberry32 } from './rng.js';
 import { buildWaterMask } from './watermask.js';
 import { Fleet } from './fleet.js';
 import { STEP, EMPTY_INPUT, freshPlayer, stepPlayer, damage, knock, muzzle, spawnPose, NET_COOLDOWN, NET_SLOW_TIME, NET_SPEED, NET_LIFE } from './step.js';
-import { createMode } from './modes.js';
+import { createMode, MODE_LIST, DEFAULT_MODE } from './modes.js';
 import { clamp } from '../geo.js';
 
 const MAX_PLAYERS = 8;
@@ -25,7 +25,9 @@ function segDist(px, pz, ax, az, bx, bz) {
   return Math.hypot(px - (ax + dx * t), pz - (az + dz * t));
 }
 
-export function createGame(getVessels, modeId) {
+// The bay is either in the lobby (boats idle in free roam behind the menu while people pick a mode)
+// or playing the picked mode. Anyone with a name can change the mode, start, or stop.
+export function createGame(getVessels, defaultMode) {
   const players = new Map();
   const rockets = [];
   const nets = [];
@@ -37,19 +39,116 @@ export function createGame(getVessels, modeId) {
   let pid = 9; // first id is "a"
   let netSeq = 1;
   const pending = []; // events raised outside a tick (someone left), sent with the next one
+  let phase = 'lobby';
+  let lobbyMode = MODE_LIST.some((m) => m.id === defaultMode) ? defaultMode : DEFAULT_MODE;
+  const chatLog = [];
   // Optional mode hooks (see modes.js): spawnFor, canRespawn, canFire, fireCooldown, canNet, netHits,
-  // canSee, onNetHit, onFire, onAct, rocketHitsPlayer, onPlayerHit, viewFor, onLeave; flags heat, policeRam.
-  const mode = createMode(modeId, {
+  // canSee, onNetHit, onFire, onAct, rocketHitsPlayer, onPlayerHit, viewFor, onLeave, pins; flags heat, policeRam.
+  const modeCtx = {
     fleet: () => fleet,
     world: () => world,
     players: () => [...players.values()],
     dt: DT,
     place: (p) => place(p),
-  });
-  console.log(`[game] mode: ${mode.name}`);
+  };
+  let mode = createMode('free', modeCtx);
 
   function send(ws, obj) {
     if (ws.readyState === 1) ws.send(JSON.stringify(obj));
+  }
+  function sendAll(obj) {
+    const s = JSON.stringify(obj);
+    for (const p of players.values()) if (p.ws.readyState === 1) p.ws.send(s);
+  }
+
+  // ---------------------------------------------------------------- lobby + chat
+  const named = () => [...players.values()].filter((p) => p.name);
+  const nameOf = (p) => p.name || `guest ${p.id}`;
+
+  function lobbyBody() {
+    return {
+      type: 'lobby',
+      phase,
+      mode: lobbyMode,
+      running: phase === 'playing' ? mode.id : null,
+      modes: MODE_LIST,
+      max: MAX_PLAYERS,
+      players: named().map((p) => ({ id: p.id, name: p.name, inGame: !!p.joined })),
+    };
+  }
+  const broadcastLobby = () => sendAll(lobbyBody());
+
+  function post(m) {
+    const e = { type: 'chat', t: Date.now(), ...m };
+    chatLog.push(e);
+    if (chatLog.length > 50) chatLog.shift();
+    sendAll(e);
+  }
+  const system = (text) => post({ system: true, text });
+
+  function chat(p, raw) {
+    const text = String(raw || '')
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .trim()
+      .slice(0, 200);
+    if (!text) return;
+    const now = Date.now();
+    p.chatTimes = (p.chatTimes || []).filter((t) => now - t < 5000);
+    if (p.chatTimes.length >= 5) return send(p.ws, { type: 'chat', t: now, system: true, text: 'Slow down a little.', to: p.id });
+    p.chatTimes.push(now);
+    post({ from: p.id, name: nameOf(p), text });
+  }
+
+  // The active mode can pin boats so traffic recycling never removes them (the bounty target).
+  function newFleet() {
+    const f = new Fleet(world, rng);
+    f.pinned = (b) => !!mode.pins?.(b);
+    return f;
+  }
+
+  // Sunk boats come back, shots in flight vanish: each game starts on a clean bay.
+  function freshBay() {
+    rockets.length = 0;
+    nets.length = 0;
+    if (world) fleet = newFleet();
+    mode.reset();
+  }
+
+  function startGame(by) {
+    if (phase !== 'lobby' || !world) return;
+    phase = 'playing';
+    mode = createMode(lobbyMode, modeCtx);
+    freshBay();
+    for (const p of named()) {
+      p.goals = 0;
+      p.role = '';
+      p.netCool = 0;
+      p.joined = true;
+      place(p);
+    }
+    console.log(`[game] ${nameOf(by)} started ${mode.name}`);
+    system(`${nameOf(by)} started ${mode.name}.`);
+    broadcastLobby();
+  }
+
+  function stopGame(by) {
+    if (phase !== 'playing') return;
+    const was = mode.name;
+    phase = 'lobby';
+    mode = createMode('free', modeCtx);
+    freshBay();
+    for (const p of players.values()) {
+      p.joined = false;
+      p.goals = 0;
+      p.role = '';
+      p.disguise = null;
+      p.netCool = 0;
+      if (world) place(p);
+      p.playing = false;
+    }
+    console.log(`[game] ${by ? nameOf(by) : 'empty bay'} stopped ${was}`);
+    if (by) system(`${nameOf(by)} stopped ${was}. Back to the lobby.`);
+    broadcastLobby();
   }
 
   function place(p) {
@@ -77,11 +176,14 @@ export function createGame(getVessels, modeId) {
     if (world?.source === 'osm') return;
     const mask = buildWaterMask(ways);
     world = mask;
-    fleet = new Fleet(world, rng);
+    fleet = newFleet();
     rockets.length = 0;
     nets.length = 0;
     mode.reset();
-    for (const p of players.values()) place(p);
+    for (const p of players.values()) {
+      place(p);
+      if (!p.joined) p.playing = false;
+    }
     console.log(`[game] water mask ${mask.source}, ${(mask.waterFrac * 100).toFixed(1)}% water, ${mask.cols}×${mask.rows}`);
   }
 
@@ -124,7 +226,8 @@ export function createGame(getVessels, modeId) {
       type: 'snap',
       tick: tickN,
       mode: mode.snapshot(),
-      players: [...players.values()].map(snapshotPlayer),
+      // Only surfers in the game: people still in the lobby or typing their name aren't on the water.
+      players: [...players.values()].filter((p) => p.joined).map(snapshotPlayer),
       boats: fleet.snapshot(),
       rockets: rockets.map((r) => ({ id: r.id, owner: r.owner, x: r.x, y: r.y, z: r.z, vx: r.vx, vy: r.vy, vz: r.vz })),
       nets: nets.map((n) => ({ id: n.id, owner: n.owner, x: n.x, y: n.y, z: n.z, vx: n.vx, vy: n.vy, vz: n.vz })),
@@ -161,12 +264,13 @@ export function createGame(getVessels, modeId) {
     const p = { id, ws, queue: [], ack: 0, held: null, heldAt: 0, ...freshPlayer() };
     players.set(id, p);
     if (world) place(p);
-    else p.playing = false;
-    send(ws, { type: 'welcome', id, tick: tickN });
+    p.playing = false;
+    send(ws, { type: 'welcome', id, tick: tickN, chat: chatLog });
+    send(ws, lobbyBody());
     if (world) {
       send(ws, viewFor(p, snapBody()));
     }
-    console.log(`[game] ${id} joined (${players.size}/${MAX_PLAYERS})`);
+    console.log(`[game] ${id} connected (${players.size}/${MAX_PLAYERS})`);
 
     ws.on('message', (data) => {
       let m;
@@ -194,11 +298,35 @@ export function createGame(getVessels, modeId) {
         });
         if (p.queue.length > 12) p.queue.splice(0, p.queue.length - 12);
       } else if (m.type === 'play') {
+        // Lobby: this puts your name on the list. Mid-game: you paddle straight in.
         const name = cleanName(m.name);
+        if (!name && !p.name) return;
+        const fresh = !p.name;
+        const old = p.name;
         if (name) p.name = name;
-        p.playing = true;
-        p.joined = true; // pressed play at least once; unlike `playing`, dying doesn't clear it
+        if (fresh) system(`${p.name} ${phase === 'playing' ? 'joined the game' : 'joined the lobby'}.`);
+        else if (old !== p.name) system(`${old} is now ${p.name}.`);
+        if (phase === 'playing') {
+          if (!p.joined) {
+            p.joined = true; // in this game; unlike `playing`, dying doesn't clear it
+            if (world) place(p);
+          }
+          p.playing = true;
+        }
+        broadcastLobby();
+      } else if (m.type === 'mode') {
+        if (phase !== 'lobby' || !p.name || !MODE_LIST.some((x) => x.id === m.mode) || m.mode === lobbyMode) return;
+        lobbyMode = m.mode;
+        system(`${p.name} picked ${MODE_LIST.find((x) => x.id === lobbyMode).name}.`);
+        broadcastLobby();
+      } else if (m.type === 'start') {
+        if (p.name) startGame(p);
+      } else if (m.type === 'stop') {
+        if (p.joined) stopGame(p);
+      } else if (m.type === 'chat') {
+        chat(p, m.text);
       } else if (m.type === 'respawn') {
+        if (phase !== 'playing' || !p.joined) return;
         if (mode.canRespawn && !mode.canRespawn(p)) return;
         const seq = m.seq | 0;
         if (seq > p.ack) p.ack = seq;
@@ -218,6 +346,10 @@ export function createGame(getVessels, modeId) {
       for (let i = nets.length - 1; i >= 0; i--) if (nets[i].owner === id) nets.splice(i, 1);
       mode.onLeave?.(p, pending);
       console.log(`[game] ${id} left (${players.size}/${MAX_PLAYERS})`);
+      if (p.name) system(`${p.name} left.`);
+      // Nobody left on the water: back to the lobby so the next group picks their own mode.
+      if (phase === 'playing' && ![...players.values()].some((q) => q.joined)) stopGame(null);
+      else broadcastLobby();
     });
   }
 
@@ -608,6 +740,9 @@ export function createGame(getVessels, modeId) {
     tick,
     get mode() {
       return mode.id;
+    },
+    get phase() {
+      return phase;
     },
     get ready() {
       return !!world;

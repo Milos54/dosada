@@ -81,6 +81,35 @@
       .small { font-size: 13px; opacity: .65; margin-top: 18px; line-height: 1.5; }
       #loadtxt { font-size: 18px; opacity: .9; }
       .hidden { display: none !important; }
+      .overlay { overflow-y: auto; }
+      .lobbyhead { font-size: 12px; letter-spacing: 2px; font-weight: 800; opacity: .75; margin: 4px 0 8px; }
+      #lobbyplayers { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-bottom: 18px; }
+      #lobbyplayers span { background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.2); border-radius: 999px; padding: 4px 12px; font-size: 15px; font-weight: 700; }
+      #lobbyplayers span.me { border-color: #67e8f9; color: #67e8f9; }
+      #modes { display: grid; gap: 8px; margin: 0 auto 18px; max-width: 460px; }
+      .modebtn { pointer-events: auto; cursor: pointer; text-align: left; font: inherit; color: #fff; background: rgba(8,14,22,.45); border: 1px solid rgba(255,255,255,.25); border-radius: 12px; padding: 10px 14px; }
+      .modebtn b { display: block; font-size: 17px; }
+      .modebtn small { font-size: 13px; opacity: .75; }
+      .modebtn:hover { border-color: rgba(249,115,22,.7); }
+      .modebtn.sel { border: 2px solid #f97316; background: rgba(249,115,22,.18); }
+      .menubtns { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+      .go.alt { background: rgba(220,38,38,.85); box-shadow: 0 6px 24px rgba(220,38,38,.35); font-size: 16px; padding: 10px 26px; }
+      .go.alt:hover { background: #ef4444; }
+      #menubtn { pointer-events: auto; cursor: pointer; margin-top: 10px; font: inherit; font-size: 13px; font-weight: 700; color: #fff; background: rgba(8,14,22,.55); border: 1px solid rgba(255,255,255,.25); border-radius: 999px; padding: 5px 12px; }
+      #menubtn kbd { font-size: 11px; padding: 0 5px; }
+      #chat { position: fixed; left: 22px; bottom: 300px; width: 360px; z-index: 20; font-size: 14px; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+      body.inmenu #chat { bottom: 22px; }
+      #chatlog { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; scrollbar-width: thin; }
+      #chatlog div { background: rgba(8,14,22,.5); padding: 3px 9px; border-radius: 8px; width: fit-content; max-width: 100%; overflow-wrap: anywhere; user-select: text; transition: opacity .6s; }
+      #chatlog div.sys { color: #fde68a; font-style: italic; }
+      #chatlog div b { color: #67e8f9; }
+      #chatlog div.mine b { color: #fb923c; }
+      #chat.quiet #chatlog div.old { opacity: 0; }
+      #chat.quiet #chatlog { pointer-events: none; }
+      #chatin { width: 100%; font: inherit; font-size: 14px; color: #fff; padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,.25); background: rgba(8,14,22,.6); user-select: text; }
+      #chatin::placeholder { color: rgba(255,255,255,.45); }
+      #chatin:focus { outline: 2px solid #f97316; border-color: transparent; }
+      #chat.quiet #chatin:not(:focus) { opacity: .45; }
       #attrib { position: fixed; bottom: 4px; left: 50%; transform: translateX(-50%); font-size: 11px; opacity: .55; pointer-events: none; }
     </style>
   </head>
@@ -93,6 +122,7 @@
       <div id="combo"></div>
       <div id="disrupt">Traffic disrupted: 0%</div>
       <div id="disruptbar"><div></div></div>
+      <button id="menubtn" class="hidden">☰ Menu <kbd>Esc</kbd></button>
     </div>
     <div class="hud" id="tc">
       <div id="target"><span id="arrow">▲</span><span id="tname">Scanning the bay…</span></div>
@@ -142,13 +172,42 @@
           <span><kbd>Space</kbd> / <kbd>Click</kbd></span><span>bazooka (range ~150 m, get close)</span>
           <span><kbd>F</kbd></span><span>fishing net at a rival (slows them, 30 s cooldown)</span>
           <span><kbd>E</kbd></span><span>Smuggler Run: steal the boat you're next to / bail out</span>
+          <span><kbd>Enter</kbd></span><span>chat</span>
+          <span><kbd>Esc</kbd></span><span>menu (stop the game, back to the lobby)</span>
           <span><kbd>M</kbd></span><span>mute</span>
         </div>
-        <input id="pname" class="pname" maxlength="16" placeholder="Your name" autocomplete="nickname" />
-        <div class="namehint">Shown above your board, with your health.</div>
-        <button class="go" id="gobtn">PADDLE OUT</button>
+        <div id="namestep">
+          <input id="pname" class="pname" maxlength="16" placeholder="Your name" autocomplete="nickname" />
+          <div class="namehint" id="namehint">Shown above your board, with your health.</div>
+          <button class="go" id="gobtn">JOIN LOBBY</button>
+        </div>
+        <div id="lobby" class="hidden">
+          <div class="lobbyhead">LOBBY <span id="lobbycount"></span></div>
+          <div id="lobbyplayers"></div>
+          <div class="lobbyhead">GAME MODE</div>
+          <div id="modes"></div>
+          <button class="go" id="startbtn">START GAME</button>
+          <div class="namehint" style="margin-top: 10px">Anyone in the lobby can change the mode or start the game.</div>
+        </div>
         <div class="small" id="startfeed"></div>
       </div>
+    </div>
+
+    <div class="overlay hidden" id="menu">
+      <div class="card">
+        <h1 style="font-size: 56px">MENU</h1>
+        <div class="sub" id="menumode"></div>
+        <div class="menubtns">
+          <button class="go" id="resumebtn">BACK TO THE BAY</button>
+          <button class="go alt" id="stopbtn">STOP GAME</button>
+        </div>
+        <div class="namehint" style="margin-top: 12px">Stopping ends the game for everyone and opens the lobby.</div>
+      </div>
+    </div>
+
+    <div id="chat">
+      <div id="chatlog"></div>
+      <input id="chatin" maxlength="200" placeholder="Enter to chat" autocomplete="off" />
     </div>
 
     <div class="overlay hidden" id="over">
