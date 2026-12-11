@@ -20,6 +20,7 @@ import { createRain } from './rain.js';
 import { createDayNight } from './daynight.js';
 import { PLACE_LIST } from './sim/places.js';
 import partyMusicUrl from '../assets/party.mp3';
+import { initRules, openRules, closeRules, rulesOpen } from './rules.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -384,6 +385,20 @@ function closeMenu() {
 }
 $('menubtn').onclick = openMenu;
 $('resumebtn').onclick = closeMenu;
+
+// Rules screen (H): opens on the mode being played, or in the lobby on the mode picked there.
+initRules({
+  onOpen() {
+    Object.keys(input).forEach((k) => (input[k] = false));
+    document.exitPointerLock?.();
+  },
+  onClose() {
+    if (state.mode === 'play' && !menuOpen) lockMouse();
+  },
+});
+const showRules = () => openRules(state.mode === 'menu' ? lobby?.mode : lobby?.running || gameMode?.id);
+$('lobbyrulesbtn').onclick = showRules;
+$('menurulesbtn').onclick = showRules;
 $('stopbtn').onclick = () => net.send({ type: 'stop' });
 
 // Smuggler Run police can blow up their own surf (K) to come back at a police post, e.g. when the
@@ -433,13 +448,19 @@ addEventListener('keydown', (e) => {
     else openChat();
     return;
   }
+  if (e.code === 'KeyH' && state.mode !== 'loading') {
+    if (rulesOpen()) closeRules();
+    else showRules();
+    return;
+  }
   if (e.code === 'Escape') {
-    if (bigMapOpen) toggleBigMap(false);
+    if (rulesOpen()) closeRules();
+    else if (bigMapOpen) toggleBigMap(false);
     else if (menuOpen) closeMenu();
     else openMenu();
     return;
   }
-  if (menuOpen) return;
+  if (menuOpen || rulesOpen()) return;
   if (KEYMAP[e.code]) {
     // Boost: a quick tap of Shift toggles it; holding Shift boosts only while held.
     if (KEYMAP[e.code] === 'boost') {

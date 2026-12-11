@@ -114,6 +114,28 @@
       #chatin::placeholder { color: rgba(255,255,255,.45); }
       #chatin:focus { outline: 2px solid #f97316; border-color: transparent; }
       #chat.quiet #chatin:not(:focus) { opacity: .45; }
+      #rules { z-index: 15; }
+      #rules .card { max-width: 760px; width: 100%; text-align: left; padding: 28px 32px; }
+      #rules h1 { font-size: 48px; text-align: center; }
+      #rulestabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 14px 0 12px; }
+      .rtab { pointer-events: auto; cursor: pointer; font: inherit; font-size: 14px; font-weight: 700; color: #fff; background: rgba(8,14,22,.45); border: 1px solid rgba(255,255,255,.25); border-radius: 999px; padding: 6px 14px; }
+      .rtab:hover { border-color: rgba(249,115,22,.7); }
+      .rtab.sel { border: 1px solid #f97316; background: rgba(249,115,22,.25); }
+      #rulesbody { max-height: 60vh; overflow-y: auto; background: rgba(8,14,22,.55); border-radius: 12px; padding: 6px 20px 14px; font-size: 15px; line-height: 1.5; user-select: text; scrollbar-width: thin; }
+      #rulesbody h3 { font-size: 13px; letter-spacing: 2px; text-transform: uppercase; color: #fdba74; margin: 16px 0 4px; }
+      #rulesbody h4 { margin: 4px 0; font-size: 15px; }
+      #rulesbody ul { margin: 4px 0; padding-left: 20px; }
+      #rulesbody li { margin: 3px 0; }
+      #rulesbody .lead { font-size: 16px; }
+      #rulesbody .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+      #rulesbody .smug { color: #fb7185; }
+      #rulesbody .pol { color: #60a5fa; }
+      #rulesbody .grey { color: #94a3b8; }
+      #rulesbody .legend { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 18px; }
+      #rulesbody .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+      #rules .foot { text-align: center; margin-top: 16px; }
+      .rulesbtn { pointer-events: auto; cursor: pointer; font: inherit; font-size: 14px; font-weight: 700; color: #fff; background: rgba(8,14,22,.55); border: 1px solid rgba(255,255,255,.3); border-radius: 999px; padding: 7px 16px; }
+      .rulesbtn:hover { border-color: rgba(249,115,22,.7); }
       #attrib { position: fixed; bottom: 4px; left: 50%; transform: translateX(-50%); font-size: 11px; opacity: .55; pointer-events: none; }
     </style>
   </head>
@@ -181,6 +203,7 @@
           <span><kbd>Esc</kbd></span><span>menu (stop the game, back to the lobby)</span>
           <span><kbd>K</kbd></span><span>Smuggler Run police: self-destruct, respawn at a police post</span>
           <span><kbd>M</kbd></span><span>map of the whole bay</span>
+          <span><kbd>H</kbd></span><span>rules of the game mode</span>
           <span><kbd>N</kbd></span><span>mute</span>
         </div>
         <div id="namestep">
@@ -193,6 +216,7 @@
           <div id="lobbyplayers"></div>
           <div class="lobbyhead">GAME MODE</div>
           <div id="modes"></div>
+          <div style="margin: -6px 0 16px"><button class="rulesbtn" id="lobbyrulesbtn">📖 How this mode works <kbd>H</kbd></button></div>
           <button class="go" id="startbtn">START GAME</button>
           <div class="namehint" style="margin-top: 10px">Anyone in the lobby can change the mode or start the game.</div>
         </div>
@@ -207,10 +231,20 @@
         <div class="sub" id="menumode"></div>
         <div class="menubtns">
           <button class="go" id="resumebtn">BACK TO THE BAY</button>
+          <button class="rulesbtn" id="menurulesbtn">📖 RULES (H)</button>
           <button class="go alt hidden" id="sdbtn">SELF-DESTRUCT (K)</button>
           <button class="go alt" id="stopbtn">STOP GAME</button>
         </div>
         <div class="namehint" style="margin-top: 12px">Stopping ends the game for everyone and opens the lobby.</div>
+      </div>
+    </div>
+
+    <div class="overlay hidden" id="rules">
+      <div class="card">
+        <h1>RULES</h1>
+        <div id="rulestabs"></div>
+        <div id="rulesbody"></div>
+        <div class="foot"><button class="go" id="rulesclose">GOT IT</button><div class="namehint" style="margin-top: 8px"><kbd>H</kbd> or <kbd>Esc</kbd> closes</div></div>
       </div>
     </div>
 
