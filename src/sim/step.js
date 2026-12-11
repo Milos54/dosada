@@ -9,8 +9,8 @@ export const STEP = 0.05;
 export const NET_COOLDOWN = 30; // seconds between throws
 export const NET_SLOW_TIME = 4; // seconds a netted surfer stays slowed
 export const NET_SLOW_MUL = 0.35; // top-speed multiplier while netted (no boost at all)
-export const NET_SPEED = 90; // m/s
-export const NET_LIFE = 1.1; // s, so ~100 m of reach
+export const NET_SPEED = 110; // m/s, plus the thrower's own speed
+export const NET_LIFE = 1.3; // s, so ~140 m of reach from a standstill
 
 // Smuggler Run tuning. Speeds in m/s, burn rates in tank fractions per second.
 export const SMUGGLER = {

@@ -17,6 +17,7 @@ const ROUND_TIME = 12 * 60; // s; if time runs out the police win
 const OVER_TIME = 8; // s of results before the next round
 const RESPAWN_TIME = 3; // s before dead police come back
 const EXPOSE_TIME = 10; // s the smuggler stays visible after blowing his cover
+const REFUEL_TIME = 5; // s the smuggler has to stay in a stolen boat before its tank is his
 const PORT_RADIUS = 150; // m around Kotor port that counts as arrived
 const PORT = [42.4255, 18.769];
 const SEA_START = [42.383, 18.545]; // open sea off Mamula, outside the bay
@@ -33,6 +34,7 @@ export function createSmugglerMode(ctx) {
   let exposedT = 0;
   let lastSeen = null;
   let stolen = null; // what the smuggler is driving, so it can be faked for the police and put back
+  let boardT = 0; // s aboard the stolen boat; at REFUEL_TIME the tank is topped up
   let spots = null;
   let postIdx = 0;
   let now = 0;
@@ -92,8 +94,9 @@ export function createSmugglerMode(ctx) {
     fleet.steal(best);
     stolen = { id: best.id, kind: best.kind, name: best.name, live: !!best.live, len: best.len, beam: best.beam, top: best.top, maxHp: best.maxHp, hp: best.hp, age: best.age || 0 };
     p.disguise = disguiseFor(best.kind, best.len, best.beam, SPEED[best.kind] || 8);
-    Object.assign(p, { x: best.x, z: best.z, h: best.h, speed: best.speed, kx: 0, kz: 0, fuel: 1 });
-    events.push(ev({ kind: 'steal', to: p.id, name: best.name, boatKind: best.kind }));
+    Object.assign(p, { x: best.x, z: best.z, h: best.h, speed: best.speed, kx: 0, kz: 0 });
+    boardT = 0;
+    events.push(ev({ kind: 'steal', to: p.id, name: best.name, boatKind: best.kind, refuel: REFUEL_TIME }));
   }
 
   /** Put the stolen boat back where the smuggler is. Returns the boat. */
@@ -107,7 +110,7 @@ export function createSmugglerMode(ctx) {
 
   function bail(p, events) {
     const b = dropBoat(p);
-    p.fuel = 1; // topped up from the boat's tank
+    const refueled = (p.fuel ?? 1) >= 1;
     if (b) {
       // Step off to the side so we're not inside the hull.
       const w = ctx.world();
@@ -120,7 +123,7 @@ export function createSmugglerMode(ctx) {
       }
     }
     p.speed = 0;
-    events.push(ev({ kind: 'bail', to: p.id, name: b ? b.name : '' }));
+    events.push(ev({ kind: 'bail', to: p.id, name: b ? b.name : '', refueled }));
   }
 
   function startRound(events) {
@@ -269,6 +272,15 @@ export function createSmugglerMode(ctx) {
     onFire(p, events) {
       if (p.role === 'smuggler' && p.disguise) expose(events, 'fired');
     },
+    // Police only, mid-round: blow up your own surf and come back at a post after the usual delay.
+    onSelfDestruct(p, events) {
+      if (phase !== 'live' || p.role !== 'police' || !p.alive || !p.playing) return;
+      p.health = 0;
+      p.alive = false;
+      p.playing = false;
+      p.deadT = 0;
+      events.push(ev({ kind: 'selfdestruct', target: p.id, name: p.name || p.id, x: p.x, z: p.z }));
+    },
     onAct(p, events) {
       if (phase !== 'live' || p.role !== 'smuggler') return;
       if (p.disguise) bail(p, events);
@@ -333,6 +345,13 @@ export function createSmugglerMode(ctx) {
       if (exposedT > 0) exposedT -= dt;
       if (s.alive && visible(s)) lastSeen = { x: s.x, z: s.z, t: tNow };
       if (s.alive) rams(s, events);
+      if (s.alive && s.disguise && boardT < REFUEL_TIME) {
+        boardT += dt;
+        if (boardT >= REFUEL_TIME) {
+          s.fuel = 1;
+          events.push(ev({ kind: 'refuel', to: s.id }));
+        }
+      }
       if (!s.alive) return end('police', 'busted', events);
       if (Math.hypot(s.x - g.port.x, s.z - g.port.z) < PORT_RADIUS) return end('smuggler', 'port', events);
       if (t <= 0) return end('police', 'time', events);

@@ -8,6 +8,8 @@ import { clamp } from '../geo.js';
 import { decodeFrame, playWind } from './weather.js';
 
 const MAX_PLAYERS = 8;
+const NET_REACH = 6; // m from a surfer's path that still wraps them
+const NET_RANGE = 150; // m within which a throw locks on
 
 function cleanName(s) {
   return String(s || '')
@@ -55,7 +57,7 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
   let weather = null;
   let env = undefined;
   // Optional mode hooks (see modes.js): spawnFor, canRespawn, canFire, fireCooldown, canNet, netHits,
-  // canSee, onNetHit, onFire, onAct, rocketHitsPlayer, onPlayerHit, viewFor, onLeave, pins; flags heat, policeRam.
+  // canSee, onNetHit, onFire, onAct, onSelfDestruct, rocketHitsPlayer, onPlayerHit, viewFor, onLeave, pins; flags heat, policeRam.
   const modeCtx = {
     fleet: () => fleet,
     world: () => world,
@@ -351,6 +353,8 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
         if (p.joined) stopGame(p);
       } else if (m.type === 'chat') {
         chat(p, m.text);
+      } else if (m.type === 'selfdestruct') {
+        if (phase === 'playing' && p.joined) mode.onSelfDestruct?.(p, pending);
       } else if (m.type === 'respawn') {
         if (phase !== 'playing' || !p.joined) return;
         if (mode.canRespawn && !mode.canRespawn(p)) return;
@@ -452,7 +456,7 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
     const f = { x: Math.sin(p.h + aim), z: -Math.cos(p.h + aim) };
     const pf = { x: Math.sin(p.h), z: -Math.cos(p.h) };
     const speed = NET_SPEED + Math.max(0, p.speed * (f.x * pf.x + f.z * pf.z));
-    const target = acquireSurfer(p, f, (q) => (mode.netHits?.(p, q) ?? true) && (mode.canSee?.(p, q) ?? true));
+    const target = acquireSurfer(p, f, (q) => (mode.netHits?.(p, q) ?? true) && (mode.canSee?.(p, q) ?? true), NET_RANGE, 0.7);
     const n = {
       id: netSeq++,
       owner: p.id,
@@ -470,7 +474,7 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
   }
 
   // Gentle aim assist toward another surfer roughly in front, like the rockets do for boats.
-  function acquireSurfer(p, f, ok = null, range = 120) {
+  function acquireSurfer(p, f, ok = null, range = 120, cone = 0.45) {
     let best = null,
       bs = Infinity;
     for (const q of players.values()) {
@@ -481,7 +485,7 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
       const d = Math.hypot(dx, dz);
       if (d > range) continue;
       const ang = Math.acos(clamp((dx * f.x + dz * f.z) / (d || 1), -1, 1));
-      if (ang > 0.45) continue;
+      if (ang > cone) continue;
       const s = d * (1 + ang * 3);
       if (s < bs) {
         bs = s;
@@ -497,13 +501,17 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
       n.life -= DT;
       const target = n.targetId ? players.get(n.targetId) : null;
       if (target && target.alive && target.playing) {
-        const tx = target.x - n.x,
-          tz = target.z - n.z;
-        const mag = Math.hypot(tx, tz) || 1;
+        // Lead the target: steer at where it will be when the net gets there, not where it is.
         const sp = Math.hypot(n.vx, n.vz) || 1;
+        const tvx = Math.sin(target.h) * target.speed + target.kx,
+          tvz = -Math.cos(target.h) * target.speed + target.kz;
+        const lead = Math.min(0.8, Math.hypot(target.x - n.x, target.z - n.z) / sp);
+        const tx = target.x + tvx * lead - n.x,
+          tz = target.z + tvz * lead - n.z;
+        const mag = Math.hypot(tx, tz) || 1;
         let dx = n.vx / sp,
           dz = n.vz / sp;
-        const k = Math.min(1, DT * 3);
+        const k = Math.min(1, DT * 6);
         dx += (tx / mag - dx) * k;
         dz += (tz / mag - dz) * k;
         const m2 = Math.hypot(dx, dz) || 1;
@@ -527,10 +535,13 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
       for (const q of players.values()) {
         if (q.id === n.owner || !q.alive || !q.playing) continue;
         if (mode.netHits && !mode.netHits(thrower, q)) continue;
-        // A player driving a stolen boat is as big as the boat.
-        const reach = q.disguise ? Math.max(3.5, q.disguise.len * 0.45) : 3.5;
-        // Swept test: the net covers ~5 m a tick, so check the whole segment it flew this tick.
-        if (segDist(q.x, q.z, ox, oz, n.x, n.z) < reach) {
+        // A player driving a stolen boat is as big as the boat. The net spreads wide, so be generous.
+        const reach = q.disguise ? Math.max(NET_REACH, q.disguise.len * 0.55) : NET_REACH;
+        // Swept test in the target's frame: both net and target can cover 5+ m a tick, so check the
+        // closest approach of their relative motion, not just the target's end position.
+        const qox = q.ox ?? q.x,
+          qoz = q.oz ?? q.z;
+        if (segDist(0, 0, ox - qox, oz - qoz, n.x - q.x, n.z - q.z) < reach) {
           hit = q;
           break;
         }
@@ -736,6 +747,8 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
     const events = pending.splice(0);
     const list = [...players.values()];
     for (const p of list) {
+      p.ox = p.x; // where this tick started, for the nets' swept test
+      p.oz = p.z;
       const inputs = takeInputs(p, now);
       let shore = false;
       for (const inp of inputs) {

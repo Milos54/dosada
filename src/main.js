@@ -18,6 +18,7 @@ import { describe } from './sim/weather.js';
 import { createWeather } from './weatherfx.js';
 import { createRain } from './rain.js';
 import { createDayNight } from './daynight.js';
+import { PLACE_LIST } from './sim/places.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -309,6 +310,7 @@ function backToLobby() {
   Object.keys(input).forEach((k) => (input[k] = false));
   document.exitPointerLock?.();
   for (const id of ['over', 'menu', 'mousehint', 'menubtn', 'acthint']) $(id).classList.add('hidden');
+  toggleBigMap(false);
   $('cross').style.display = 'none';
   $('start').classList.remove('hidden');
   renderStart();
@@ -362,6 +364,7 @@ $('startbtn').onclick = () => {
 // ------------------------------------------------------------------ in-game menu
 let menuOpen = false;
 function renderMenu() {
+  $('sdbtn').classList.toggle('hidden', !canSelfDestruct());
   const n = lobby?.players.filter((p) => p.inGame).length || 0;
   $('menumode').textContent = `${modeName(lobby?.running || gameMode?.id)} · ${n} on the water. The game keeps running while this is open.`;
 }
@@ -381,6 +384,18 @@ function closeMenu() {
 $('menubtn').onclick = openMenu;
 $('resumebtn').onclick = closeMenu;
 $('stopbtn').onclick = () => net.send({ type: 'stop' });
+
+// Smuggler Run police can blow up their own surf (K) to come back at a police post, e.g. when the
+// smuggler is far away or they're stuck. The server decides; it respawns them like any other death.
+let selfDestructAt = -1e9;
+const canSelfDestruct = () => isSmuggler() && gameMode.phase === 'live' && player.role === 'police' && player.alive && state.mode === 'play';
+function selfDestruct() {
+  if (!canSelfDestruct()) return;
+  selfDestructAt = performance.now();
+  net.send({ type: 'selfdestruct' });
+  if (menuOpen) closeMenu();
+}
+$('sdbtn').onclick = selfDestruct;
 
 function restart() {
   acceptTick = (net.latest?.tick || 0) + 1;
@@ -412,7 +427,8 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (e.code === 'Escape') {
-    if (menuOpen) closeMenu();
+    if (bigMapOpen) toggleBigMap(false);
+    else if (menuOpen) closeMenu();
     else openMenu();
     return;
   }
@@ -422,7 +438,9 @@ addEventListener('keydown', (e) => {
     e.preventDefault();
   }
   if (e.code === 'KeyR' && state.mode === 'over') restart();
-  if (e.code === 'KeyM') msg(audio.toggleMute() ? '🔇 Muted' : '🔊 Sound on');
+  if (e.code === 'KeyM') toggleBigMap();
+  if (e.code === 'KeyN') msg(audio.toggleMute() ? '🔇 Muted' : '🔊 Sound on');
+  if (e.code === 'KeyK') selfDestruct();
   if (e.code === 'KeyC') look.yaw = 0;
 });
 addEventListener('keyup', (e) => {
@@ -667,10 +685,13 @@ function onSmugglerEvent(ev) {
       else msg('Waiting for a second player to start Smuggler Run…', 'warn', 5000);
       break;
     case 'steal':
-      msg(`🥷 Disguised as ${esc(ev.name)}. Tank refilled. <kbd>E</kbd> to bail out.`, 'big', 4000);
+      msg(`🥷 Disguised as ${esc(ev.name)}. Stay aboard ${ev.refuel || 5} s to refill the tank. <kbd>E</kbd> to bail out.`, 'big', 4000);
+      break;
+    case 'refuel':
+      msg('⛽ Tank full. Bail out (<kbd>E</kbd>) whenever you like.', 'live', 3000);
       break;
     case 'bail':
-      msg('Back on the jet surf with a full tank.', '', 2500);
+      msg(ev.refueled ? 'Back on the jet surf with a full tank.' : '⚠ Bailed out too early: no fuel taken on.', ev.refueled ? '' : 'warn', 2500);
       break;
     case 'nosteal':
       msg('No boat close enough. Get right alongside one.', 'warn', 1800);
@@ -690,6 +711,13 @@ function onSmugglerEvent(ev) {
     case 'civram':
       if (mine) msg(`⚠ You rammed a civilian boat (${esc(ev.name)})! Sink one and the police lose.`, 'warn', 3500);
       break;
+    case 'selfdestruct': {
+      const d = Math.hypot(camera.position.x - ev.x, camera.position.z - ev.z);
+      fx.explosion(ev.x, 1, ev.z, 0.9, d);
+      audio.boom(0.7, d);
+      if (atMe) msg('💣 Self-destructed. Back on patrol in 3 s.', 'warn', 3000);
+      break;
+    }
     case 'phit':
       if (atMe) msg(`🚀 Hit by the smuggler's bazooka!${ev.dead ? ' Back on patrol in 3 s.' : ''}`, 'warn', 2500);
       else if (mine) msg(`🚀 Hit ${esc(ev.targetName)}${ev.dead ? ', down!' : ''}`, 'big', 2000);
@@ -699,7 +727,7 @@ function onSmugglerEvent(ev) {
 
 function onGameEvent(ev) {
   if (!fx) return;
-  if (['round', 'steal', 'bail', 'nosteal', 'exposed', 'bust', 'civram', 'phit'].includes(ev.kind)) return onSmugglerEvent(ev);
+  if (['round', 'steal', 'bail', 'refuel', 'nosteal', 'exposed', 'bust', 'civram', 'phit', 'selfdestruct'].includes(ev.kind)) return onSmugglerEvent(ev);
   if (ev.kind === 'goal') return onGoalEvent(ev);
   if (ev.kind === 'netfire' || ev.kind === 'nethit' || ev.kind === 'netmiss') return onNetEvent(ev);
   const camD = (x, z) => Math.hypot(camera.position.x - x, camera.position.z - z);
@@ -931,7 +959,7 @@ function updateActHint() {
   const el = $('acthint');
   let txt = '';
   if (isSmuggler() && gameMode.phase === 'live' && player.role === 'smuggler' && player.alive) {
-    if (player.disguise) txt = '<kbd>E</kbd> bail out onto the jet surf (full tank)';
+    if (player.disguise) txt = (player.fuel ?? 1) >= 1 ? '<kbd>E</kbd> bail out onto the jet surf (full tank)' : '<kbd>E</kbd> bail out · refuelling, stay aboard';
     else {
       const b = nearestStealable();
       if (b) txt = `<kbd>E</kbd> steal ${esc(b.name)}`;
@@ -979,6 +1007,66 @@ function boatStats() {
 }
 
 const mm = $('minimap').getContext('2d');
+// Boats, rings for what you're after, other surfers and your own arrow, in canvas coords from `proj`.
+// `edge`, when given, pins off-screen rings to a circle of that radius around (cx, cy).
+function drawMarkers(c, proj, scale, edge = null) {
+  const W = c.canvas.width,
+    H = c.canvas.height;
+  for (const b of boats.boats.values()) {
+    const [x, y] = proj(b.x, b.z);
+    if (x < -5 || y < -5 || x > W + 5 || y > H + 5) continue;
+    c.fillStyle = !b.alive ? '#555' : b.smuggler ? '#f43f5e' : b.kind === 'police' ? '#60a5fa' : b.live ? '#4ade80' : '#fbbf24';
+    const r = Math.max(2.5, Math.min(7, b.len * scale * 0.6 + 2));
+    c.beginPath();
+    c.arc(x, y, r, 0, Math.PI * 2);
+    c.fill();
+  }
+  // A ring for something you're after; off the minimap it's pinned to the rim so you know which way to go.
+  const ring = (wx, wz, color, dashed = false) => {
+    let [x, y] = proj(wx, wz);
+    if (edge) {
+      const off = Math.hypot(x - edge.cx, y - edge.cy);
+      if (off > edge.r) {
+        x = edge.cx + ((x - edge.cx) / off) * edge.r;
+        y = edge.cy + ((y - edge.cy) / off) * edge.r;
+      }
+    }
+    c.strokeStyle = color;
+    c.lineWidth = 3;
+    c.setLineDash(dashed ? [3, 3] : []);
+    c.beginPath();
+    c.arc(x, y, 7 + Math.sin(performance.now() / 180) * 1.5, 0, Math.PI * 2);
+    c.stroke();
+    c.setLineDash([]);
+    c.lineWidth = 1;
+  };
+  const gb = gameMode?.goal ? boats.boats.get(gameMode.goal.boatId) : null;
+  if (gb && gb.alive) ring(gb.x, gb.z, '#f43f5e');
+  if (isSmuggler() && gameMode.port) ring(gameMode.port.x, gameMode.port.z, '#fbbf24');
+  const q = isSmuggler() ? gameMode.quarry : null;
+  if (q) ring(q.x, q.z, q.seen ? '#f43f5e' : '#94a3b8', !q.seen);
+  for (const v of remotes.map.values()) {
+    const [x, y] = proj(v.group.position.x, v.group.position.z);
+    c.fillStyle = v.role === 'smuggler' ? '#f43f5e' : v.role === 'police' ? '#60a5fa' : '#67e8f9';
+    c.fillRect(x - 3, y - 3, 6, 6);
+  }
+  const [px, py] = proj(player.x, player.z);
+  c.save();
+  c.translate(px, py);
+  c.rotate(player.h);
+  c.fillStyle = '#fff';
+  c.strokeStyle = 'rgba(0,0,0,.6)';
+  c.beginPath();
+  c.moveTo(0, -9);
+  c.lineTo(6, 7);
+  c.lineTo(0, 3);
+  c.lineTo(-6, 7);
+  c.closePath();
+  c.fill();
+  c.stroke();
+  c.restore();
+}
+
 function drawMinimap() {
   const S = 230,
     R = 2200,
@@ -1001,64 +1089,56 @@ function drawMinimap() {
     const pxW = rad.canvas.width / rad.w;
     mm.drawImage(rad.canvas, (player.x - R - rad.dx - rad.x0) * pxW, (player.z - R - rad.dz - rad.z0) * pxW, 2 * R * pxW, 2 * R * pxW, 0, 0, S, S);
   }
-  for (const b of boats.boats.values()) {
-    const x = S / 2 + (b.x - player.x) * k,
-      y = S / 2 + (b.z - player.z) * k;
-    if (x < -5 || y < -5 || x > S + 5 || y > S + 5) continue;
-    mm.fillStyle = !b.alive ? '#555' : b.smuggler ? '#f43f5e' : b.kind === 'police' ? '#60a5fa' : b.live ? '#4ade80' : '#fbbf24';
-    const r = Math.max(2.5, Math.min(7, b.len * k * 0.6 + 2));
-    mm.beginPath();
-    mm.arc(x, y, r, 0, Math.PI * 2);
-    mm.fill();
-  }
-  // A ring for something you're after; off the map it's pinned to the rim so you know which way to go.
-  const ring = (wx, wz, color, dashed = false) => {
-    let x = S / 2 + (wx - player.x) * k,
-      y = S / 2 + (wz - player.z) * k;
-    const off = Math.hypot(x - S / 2, y - S / 2);
-    const edge = S / 2 - 9;
-    if (off > edge) {
-      x = S / 2 + ((x - S / 2) / off) * edge;
-      y = S / 2 + ((y - S / 2) / off) * edge;
-    }
-    mm.strokeStyle = color;
-    mm.lineWidth = 3;
-    mm.setLineDash(dashed ? [3, 3] : []);
-    mm.beginPath();
-    mm.arc(x, y, 7 + Math.sin(performance.now() / 180) * 1.5, 0, Math.PI * 2);
-    mm.stroke();
-    mm.setLineDash([]);
-    mm.lineWidth = 1;
-  };
-  const gb = gameMode?.goal ? boats.boats.get(gameMode.goal.boatId) : null;
-  if (gb && gb.alive) ring(gb.x, gb.z, '#f43f5e');
-  if (isSmuggler() && gameMode.port) ring(gameMode.port.x, gameMode.port.z, '#fbbf24');
-  const q = isSmuggler() ? gameMode.quarry : null;
-  if (q) ring(q.x, q.z, q.seen ? '#f43f5e' : '#94a3b8', !q.seen);
-  for (const v of remotes.map.values()) {
-    const x = S / 2 + (v.group.position.x - player.x) * k,
-      y = S / 2 + (v.group.position.z - player.z) * k;
-    mm.fillStyle = v.role === 'smuggler' ? '#f43f5e' : v.role === 'police' ? '#60a5fa' : '#67e8f9';
-    mm.fillRect(x - 3, y - 3, 6, 6);
-  }
   mm.strokeStyle = 'rgba(255,255,255,.35)';
   mm.beginPath();
   mm.arc(S / 2, S / 2, 150 * k, 0, Math.PI * 2);
   mm.stroke();
-  mm.translate(S / 2, S / 2);
-  mm.rotate(player.h);
-  mm.fillStyle = '#fff';
-  mm.beginPath();
-  mm.moveTo(0, -9);
-  mm.lineTo(6, 7);
-  mm.lineTo(0, 3);
-  mm.lineTo(-6, 7);
-  mm.closePath();
-  mm.fill();
+  drawMarkers(mm, (wx, wz) => [S / 2 + (wx - player.x) * k, S / 2 + (wz - player.z) * k], k, { cx: S / 2, cy: S / 2, r: S / 2 - 9 });
   mm.restore();
   mm.fillStyle = 'rgba(255,255,255,.8)';
   mm.font = 'bold 12px system-ui';
   mm.fillText('N', S / 2 - 4, 14);
+}
+
+// The whole bay on M. The game keeps running underneath, so you can glance at it mid-chase.
+let bigMapOpen = false;
+const bm = $('bigmap').getContext('2d');
+function toggleBigMap(on = !bigMapOpen) {
+  bigMapOpen = on && (state.mode === 'play' || state.mode === 'over');
+  $('bigmapwrap').classList.toggle('hidden', !bigMapOpen);
+  if (bigMapOpen) drawBigMap();
+}
+function drawBigMap() {
+  const mc = world.mapCanvas;
+  const fit = Math.min((innerWidth * 0.92) / mc.width, (innerHeight * 0.86) / mc.height);
+  const cw = Math.round(mc.width * fit),
+    ch = Math.round(mc.height * fit);
+  const cv = bm.canvas;
+  if (cv.width !== cw || cv.height !== ch) {
+    cv.width = cw;
+    cv.height = ch;
+  }
+  const k = fit / world.CELL; // canvas px per metre
+  const proj = (wx, wz) => [(wx - world.xmin) * k, (wz - world.zmin) * k];
+  bm.imageSmoothingEnabled = true;
+  bm.drawImage(mc, 0, 0, cw, ch);
+  const rad = weather.radarCanvas(world);
+  if (rad) {
+    const [rx, ry] = proj(rad.x0 + rad.dx, rad.z0 + rad.dz);
+    bm.drawImage(rad.canvas, rx, ry, rad.w * k, rad.h * k);
+  }
+  bm.font = '600 12px system-ui';
+  bm.textAlign = 'center';
+  for (const pl of PLACE_LIST) {
+    const [x, y] = proj(pl.x, pl.z);
+    bm.fillStyle = 'rgba(0,0,0,.55)';
+    bm.fillText(pl.name, x + 1, y + 1);
+    bm.fillStyle = 'rgba(255,255,255,.85)';
+    bm.fillText(pl.name, x, y);
+  }
+  bm.textAlign = 'start';
+  // Markers scale up a little so they read at full-screen size.
+  drawMarkers(bm, proj, Math.max(k, 0.05));
 }
 
 // ------------------------------------------------------------------ camera
@@ -1232,7 +1312,10 @@ renderer.setAnimationLoop(() => {
   stepWeather(dt);
   if (playing) {
     updateHud(dt, boatStats());
-    if (frame % 3 === 0) drawMinimap();
+    if (frame % 3 === 0) {
+      drawMinimap();
+      if (bigMapOpen) drawBigMap();
+    }
   } else {
     wxHudT -= dt;
     if (wxHudT <= 0) {
@@ -1244,7 +1327,7 @@ renderer.setAnimationLoop(() => {
     // Smuggler Run brings everyone back on its own: no game-over screen.
     if (!deadNoted) {
       deadNoted = true;
-      if (player.role === 'police') msg('Washed up. Back on patrol in 3 s.', 'warn', 3000);
+      if (player.role === 'police' && performance.now() - selfDestructAt > 2000) msg('Washed up. Back on patrol in 3 s.', 'warn', 3000);
     }
   } else if (playing && !player.alive) {
     state.mode = 'over';

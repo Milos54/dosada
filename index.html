@@ -44,6 +44,8 @@
       #ammo i.e { background: rgba(255,255,255,.15); box-shadow: none; }
       #ammo span { font-size: 13px; margin-left: 8px; color: #fbbf24; }
       #minimap { bottom: 20px; right: 20px; width: 230px; height: 230px; border-radius: 50%; border: 3px solid rgba(255,255,255,.7); box-shadow: 0 6px 24px rgba(0,0,0,.5); }
+      #bigmapwrap { inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; background: rgba(5,12,20,.55); z-index: 5; font-size: 13px; letter-spacing: 2px; font-weight: 700; }
+      #bigmap { border: 3px solid rgba(255,255,255,.7); border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.5); }
       #msgs { top: 110px; left: 50%; transform: translateX(-50%); width: 640px; text-align: center; }
       #msgs div { margin: 6px auto; padding: 8px 14px; background: rgba(8,14,22,.55); border-radius: 10px; font-size: 16px; width: fit-content; max-width: 640px; animation: fadein .25s; transition: opacity .6s; }
       #msgs div.big { font-size: 22px; font-weight: 800; color: #fbbf24; }
@@ -157,6 +159,7 @@
     <div class="hud hidden" id="acthint"></div>
     <div class="hud hidden" id="netted">🕸 NETTED</div>
     <canvas class="hud" id="minimap" width="230" height="230"></canvas>
+    <div class="hud hidden" id="bigmapwrap"><canvas id="bigmap"></canvas><div>MAP · <kbd>M</kbd> close</div></div>
     <div class="hud" id="msgs"></div>
     <div class="hud" id="cross"></div>
     <div class="hud hidden" id="mousehint">🖱 Click to look &amp; aim with the mouse · Esc releases it</div>
@@ -178,7 +181,9 @@
           <span><kbd>E</kbd></span><span>Smuggler Run: steal the boat you're next to / bail out</span>
           <span><kbd>Enter</kbd></span><span>chat</span>
           <span><kbd>Esc</kbd></span><span>menu (stop the game, back to the lobby)</span>
-          <span><kbd>M</kbd></span><span>mute</span>
+          <span><kbd>K</kbd></span><span>Smuggler Run police: self-destruct, respawn at a police post</span>
+          <span><kbd>M</kbd></span><span>map of the whole bay</span>
+          <span><kbd>N</kbd></span><span>mute</span>
         </div>
         <div id="namestep">
           <input id="pname" class="pname" maxlength="16" placeholder="Your name" autocomplete="nickname" />
@@ -204,6 +209,7 @@
         <div class="sub" id="menumode"></div>
         <div class="menubtns">
           <button class="go" id="resumebtn">BACK TO THE BAY</button>
+          <button class="go alt hidden" id="sdbtn">SELF-DESTRUCT (K)</button>
           <button class="go alt" id="stopbtn">STOP GAME</button>
         </div>
         <div class="namehint" style="margin-top: 12px">Stopping ends the game for everyone and opens the lobby.</div>
