@@ -88,7 +88,6 @@ How the light is put together is in `docs/daynight.md`.
 | A / D | carve |
 | Shift | tap to toggle BOOST, or hold to boost while held — up to ~400 km/h (sonic boom included) |
 | Mouse | look around and aim (click to capture, Esc to release, or right-drag) · C recenters |
-| Middle mouse (hold) | aim locks; move the mouse sideways to steer (the tiller stays where you leave it, centres on release) |
 | Space / click | bazooka, fires where you look (~150 m range, light homing) |
 | E | Smuggler Run: steal the boat you're alongside, or bail out of it |
 | F | fishing net at another surfer (~100 m, light homing). Slows them for 4 s, no boost. 30 s cooldown |

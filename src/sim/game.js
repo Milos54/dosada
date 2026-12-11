@@ -322,7 +322,6 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
           net: !!m.net,
           act: !!m.act,
           aimYaw: Number.isFinite(+m.aimYaw) ? clamp(+m.aimYaw, -Math.PI, Math.PI) : 0,
-          steer: Number.isFinite(+m.steer) ? clamp(+m.steer, -1, 1) : 0,
         });
         if (p.queue.length > 12) p.queue.splice(0, p.queue.length - 12);
       } else if (m.type === 'play') {

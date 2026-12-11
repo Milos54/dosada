@@ -29,7 +29,7 @@ export function disguiseFor(kind, len, beam, speedOf) {
   return { kind, len, beam, top: Math.max(8, speedOf * 1.6), turn: Math.max(0.18, Math.min(1.4, 14 / len)) };
 }
 
-export const EMPTY_INPUT = { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false, aimYaw: 0, steer: 0 };
+export const EMPTY_INPUT = { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false, aimYaw: 0 };
 
 export function freshPlayer(x = 0, z = 0, h = 0) {
   return {
@@ -96,9 +96,7 @@ export function stepPlayer(p, dt, input, world, env) {
     if (p.speed > maxS) p.speed -= Math.min(p.speed - maxS, (netted ? 70 : 14) * dt);
     p.speed = Math.max(p.speed, dis ? -3 : -7);
     if (sm && !dis && !dry) p.fuel = Math.max(0, (p.fuel ?? 1) - dt * (boosting ? SMUGGLER.burnBoost : inp.up ? SMUGGLER.burnCruise : SMUGGLER.burnIdle));
-    // Keys steer full lock; middle-mouse steering adds an analog -1..1 tiller on top.
-    const tiller = Number.isFinite(inp.steer) ? inp.steer : 0;
-    const steer = Math.max(-1, Math.min(1, (inp.right ? 1 : 0) - (inp.left ? 1 : 0) + tiller));
+    const steer = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
     let turnRate = 2.1 - Math.min(1, Math.abs(p.speed) / 90) * 1.1;
     if (dis) turnRate = Math.min(turnRate, dis.turn);
     p.h += steer * turnRate * dt * (p.speed < -0.5 ? -1 : 1);

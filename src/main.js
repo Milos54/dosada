@@ -111,7 +111,7 @@ addEventListener('resize', () => {
 // ------------------------------------------------------------------ state
 let world, boats, player, remotes, rocketViews, netViews, playerWrap;
 const state = { mode: 'loading', score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0, goals: 0, netCool: 0, best: Number(localStorage.getItem('dosada-best') || 0) };
-const input = { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false, steer: 0 };
+const input = { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false };
 // The server's game mode and its current goal, from the latest snapshot.
 let gameMode = null;
 let lastSpawnN = null; // the server bumps spawnN when it respawns us (Smuggler Run does it on its own)
@@ -529,7 +529,7 @@ setInterval(() => {
   const now = performance.now();
   for (const d of chatLog.children) d.classList.toggle('old', now - Number(d.dataset.t) > 12000);
 }, 500);
-const look = { yaw: 0, pitch: 0.15, idle: 0, drag: false, steer: false };
+const look = { yaw: 0, pitch: 0.15, idle: 0, drag: false };
 const canvas = renderer.domElement;
 const mouseLocked = () => document.pointerLockElement === canvas;
 function lockMouse() {
@@ -543,12 +543,6 @@ addEventListener('mousedown', (e) => {
   if (state.mode !== 'play' || menuOpen || e.target !== canvas) return;
   if (document.activeElement === chatIn) chatIn.blur();
   if (e.button === 2) look.drag = true;
-  // Middle button held: the aim freezes where it is and sideways mouse moves the tiller instead.
-  if (e.button === 1) {
-    e.preventDefault(); // no autoscroll
-    look.steer = true;
-    input.steer = 0;
-  }
   if (e.button === 0) {
     if (!mouseLocked() && e.target === canvas) lockMouse();
     else {
@@ -565,27 +559,15 @@ addEventListener('mouseup', (e) => {
     clickAction = null;
   }
   if (e.button === 2) look.drag = false;
-  if (e.button === 1) releaseTiller();
 });
-function releaseTiller() {
-  look.steer = false;
-  input.steer = 0;
-}
 addEventListener('contextmenu', (e) => e.preventDefault());
 addEventListener('mousemove', (e) => {
-  if (state.mode !== 'play' || !(mouseLocked() || look.drag || look.steer)) return;
-  if (look.steer) {
-    // The tiller stays where you leave it; ~200 px of travel is full lock either way.
-    input.steer = clamp((+input.steer || 0) + e.movementX * 0.005, -1, 1);
-    return;
-  }
+  if (state.mode !== 'play' || !(mouseLocked() || look.drag)) return;
   look.yaw = angleDiff(look.yaw + e.movementX * 0.0026, 0);
   look.pitch = clamp(look.pitch + e.movementY * 0.002, -0.22, 0.95);
   look.idle = 0;
 });
 function updateLook(dt) {
-  // While steering with the mouse the aim stays locked: no drift back behind the board.
-  if (look.steer) look.idle = 0;
   look.idle += dt;
   if (look.idle > 1.4 && Math.abs(player.speed) > 6) {
     const k = 1 - Math.exp(-dt * (1.5 + Math.abs(player.speed) / 40));
@@ -597,7 +579,6 @@ function updateLook(dt) {
 const aimDir = () => ({ x: Math.sin(player.h + look.yaw), z: -Math.cos(player.h + look.yaw) });
 addEventListener('blur', () => {
   if (!BOT) Object.keys(input).forEach((k) => (input[k] = false));
-  releaseTiller();
 });
 
 // ------------------------------------------------------------------ net + weapons
@@ -1309,7 +1290,7 @@ function stepLocal(dt, playing) {
   if (playing) updateLook(dt);
   physAcc += dt;
   let n = 0;
-  const pin = playing ? input : { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false, steer: 0 };
+  const pin = playing ? input : { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false };
   while (physAcc >= STEP && n < 4) {
     physAcc -= STEP;
     n++;
@@ -1326,7 +1307,6 @@ function stepLocal(dt, playing) {
         net: !!pin.net,
         act: !!pin.act,
         aimYaw: player.aimYaw || 0,
-        steer: +pin.steer || 0,
       };
       history.push(rec);
       if (history.length > 90) history.shift();
