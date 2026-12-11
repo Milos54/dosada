@@ -10,7 +10,7 @@
 //   snapshot()                    small JSON blob sent to every client in each snap
 // Optional hooks a mode can add to change the rules (see game.js and smuggler.js):
 //   spawnFor, canRespawn, canFire, fireCooldown, canNet, netCooldown, netHits, canSee,
-//   onNetHit, onFire, onAct, onSelfDestruct, rocketHitsPlayer, onPlayerHit, onLeave, viewFor, pins; flags heat, policeRam.
+//   onNetHit, onFire, onAct, onSelfDestruct, rocketDamage, rocketHitsPlayer, onPlayerHit, onLeave, viewFor, pins; flags heat, policeRam.
 import { placeOf } from './places.js';
 import { typeLabel } from './boatdata.js';
 import { createSmugglerMode } from './smuggler.js';

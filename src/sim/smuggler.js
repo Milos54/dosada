@@ -3,7 +3,7 @@
 // The smuggler starts out at sea and has to reach Kotor port. He is faster than the police on the
 // jet surf but burns fuel; he refuels by stealing civilian boats (action key), which also disguises
 // him as that boat until he bails out again. Firing, getting netted or getting rammed blows his
-// cover for a few seconds. His bazooka has a long cooldown and only hurts police.
+// cover for a few seconds. His bazooka has a long cooldown, only hits police, and kills in one shot.
 //
 // Police have nets and no bazooka. Ramming the smuggler hurts him, a lot more while he is netted.
 // Police rams hurt civilian boats too: sink one and the police lose the round. Dead police respawn.
@@ -265,6 +265,8 @@ export function createSmugglerMode(ctx) {
     netHits: (owner, q) => (!owner || !owner.role ? true : owner.role === 'police' && q.role === 'smuggler'),
     canSee: (_viewer, q) => q.role !== 'smuggler' || visible(q),
     rocketHitsPlayer: (owner, q) => !!owner && owner.role === 'smuggler' && q.role === 'police',
+    // One bazooka hit takes a cop out: the long cooldown is what keeps it fair.
+    rocketDamage: () => 100,
 
     onNetHit(q, _owner, events) {
       if (q.role === 'smuggler' && phase === 'live') expose(events, 'netted');

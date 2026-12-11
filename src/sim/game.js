@@ -57,7 +57,7 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
   let weather = null;
   let env = undefined;
   // Optional mode hooks (see modes.js): spawnFor, canRespawn, canFire, fireCooldown, canNet, netHits,
-  // canSee, onNetHit, onFire, onAct, onSelfDestruct, rocketHitsPlayer, onPlayerHit, viewFor, onLeave, pins; flags heat, policeRam.
+  // canSee, onNetHit, onFire, onAct, onSelfDestruct, rocketHitsPlayer, rocketDamage, onPlayerHit, viewFor, onLeave, pins; flags heat, policeRam.
   const modeCtx = {
     fleet: () => fleet,
     world: () => world,
@@ -720,7 +720,7 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
         }
       const hit = ph ? null : fleet.hitTest(r.x, r.y, r.z, 1.8);
       if (ph) {
-        damage(ph, 45);
+        damage(ph, mode.rocketDamage?.(owner, ph) ?? 45);
         knock(ph, r.vx, r.vz, 18);
         events.push({ type: 'event', kind: 'hit', rocketId: r.id, by: r.owner, x: r.x, y: r.y, z: r.z });
         events.push({ type: 'event', kind: 'phit', by: r.owner, target: ph.id, targetName: ph.name || ph.id, dead: !ph.alive, x: ph.x, z: ph.z });
