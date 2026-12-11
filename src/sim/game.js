@@ -57,7 +57,7 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
   let weather = null;
   let env = undefined;
   // Optional mode hooks (see modes.js): spawnFor, canRespawn, canFire, fireCooldown, canNet, netHits,
-  // canSee, onNetHit, onFire, onAct, onSelfDestruct, rocketHitsPlayer, rocketDamage, onPlayerHit, viewFor, onLeave, pins; flags heat, policeRam.
+  // canSee, onNetHit, onFire, onAct, onSelfDestruct, onDeal, rocketHitsPlayer, rocketDamage, onPlayerHit, viewFor, onLeave, pins; flags heat, policeRam.
   const modeCtx = {
     fleet: () => fleet,
     world: () => world,
@@ -353,6 +353,8 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
         if (p.joined) stopGame(p);
       } else if (m.type === 'chat') {
         chat(p, m.text);
+      } else if (m.type === 'deal') {
+        if (phase === 'playing' && p.joined) mode.onDeal?.(p, pending);
       } else if (m.type === 'selfdestruct') {
         if (phase === 'playing' && p.joined) mode.onSelfDestruct?.(p, pending);
       } else if (m.type === 'respawn') {

@@ -184,6 +184,45 @@ export function setWind(level) {
   wind.f.frequency.setTargetAtTime(180 + l * 500 + gust * l * 500, t, 0.4);
 }
 
+// Party music: streamed from an <audio> element (no full decode into memory), muffled and quieter
+// with distance, panned toward the party. Paused while nobody can hear it.
+const PARTY_FAR = 900; // m: silent past this
+const PARTY_NEAR = 50; // m: full volume inside this
+let party = null;
+
+/** `dist` metres to the party (Infinity when there is none), `rel` its bearing relative to where the camera looks. */
+export function setParty(url, dist, rel = 0) {
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  if (!party && dist < PARTY_FAR) {
+    const el = new Audio(url);
+    el.loop = true;
+    el.preload = 'auto';
+    el.crossOrigin = 'anonymous';
+    const src = ctx.createMediaElementSource(el);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    const pan = ctx.createStereoPanner();
+    const g = ctx.createGain();
+    g.gain.value = 0;
+    src.connect(lp).connect(pan).connect(g).connect(master);
+    party = { el, lp, pan, g, on: false };
+  }
+  if (!party) return;
+  const k = Math.max(0, Math.min(1, (PARTY_FAR - dist) / (PARTY_FAR - PARTY_NEAR)));
+  if (k > 0 && !party.on) {
+    party.on = true;
+    party.el.play().catch(() => (party.on = false));
+  } else if (k <= 0 && party.on) {
+    party.on = false;
+    party.el.pause();
+  }
+  // Loudness falls off roughly with the square; far away you mostly hear the bass through the water.
+  party.g.gain.setTargetAtTime(0.55 * k * k, t, 0.3);
+  party.lp.frequency.setTargetAtTime(300 + 17000 * k * k * k, t, 0.3);
+  party.pan.pan.setTargetAtTime(Math.sin(rel) * 0.8 * (1 - k * k * 0.5), t, 0.2);
+}
+
 /** Thunder from `dist` metres: a crack when close, then a few seconds of low rumble; silent past ~15 km. */
 export function thunder(dist = 3000) {
   if (!ctx) return;

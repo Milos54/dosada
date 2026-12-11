@@ -19,6 +19,7 @@ import { createWeather } from './weatherfx.js';
 import { createRain } from './rain.js';
 import { createDayNight } from './daynight.js';
 import { PLACE_LIST } from './sim/places.js';
+import partyMusicUrl from '../assets/party.mp3';
 
 const $ = (id) => document.getElementById(id);
 
@@ -397,6 +398,12 @@ function selfDestruct() {
 }
 $('sdbtn').onclick = selfDestruct;
 
+// Smuggler Run: hand the goods out at the party (G). The server checks range and cooldown.
+function dealDrugs() {
+  if (!isSmuggler() || gameMode.phase !== 'live' || player.role !== 'smuggler' || !player.alive || state.mode !== 'play') return;
+  net.send({ type: 'deal' });
+}
+
 function restart() {
   acceptTick = (net.latest?.tick || 0) + 1;
   overGen++;
@@ -441,6 +448,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyM') toggleBigMap();
   if (e.code === 'KeyN') msg(audio.toggleMute() ? '🔇 Muted' : '🔊 Sound on');
   if (e.code === 'KeyK') selfDestruct();
+  if (e.code === 'KeyG') dealDrugs();
   if (e.code === 'KeyC') look.yaw = 0;
 });
 addEventListener('keyup', (e) => {
@@ -674,6 +682,8 @@ function resultText(r, e = esc) {
       return `🚢 ${e(r.byName)} sank a civilian boat. Smuggler wins!`;
     case 'busted':
       return `🚔 ${who} was busted. Police win!`;
+    case 'overdose':
+      return `💊 Someone overdosed at the party ${who} supplied. Smuggler wins!`;
     case 'time':
       return "⏱ Time's up, the cargo never arrived. Police win!";
     default:
@@ -687,8 +697,8 @@ function onSmugglerEvent(ev) {
   switch (ev.kind) {
     case 'round':
       if (ev.phase === 'start') {
-        if (ev.smuggler === net.id) msg('📦 YOU ARE THE SMUGGLER. Get to Kotor port. <kbd>E</kbd> next to a boat steals it: disguise + full tank.', 'big goal', 8000);
-        else msg(`🚔 You're police. ${esc(ev.smugglerName)} is smuggling into Kotor. Net him (<kbd>Click</kbd> or <kbd>F</kbd>), then ram. Don't sink civilians!`, 'big', 8000);
+        if (ev.smuggler === net.id) msg('📦 YOU ARE THE SMUGGLER. Get to Kotor port. <kbd>E</kbd> next to a boat steals it: disguise + full tank. <kbd>G</kbd> at the boat party sells drugs: if the police can\u2019t break it up within a minute, you win.', 'big goal', 8000);
+        else msg(`🚔 You're police. ${esc(ev.smugglerName)} is smuggling into Kotor. Net him (<kbd>Click</kbd> or <kbd>F</kbd>), then ram. Don't sink civilians! If he deals at the boat party, get there fast.`, 'big', 8000);
       } else if (ev.phase === 'end') msg(resultText(ev), 'big goal', 7000);
       else msg('Waiting for a second player to start Smuggler Run…', 'warn', 5000);
       break;
@@ -698,6 +708,23 @@ function onSmugglerEvent(ev) {
     case 'refuel':
       msg('⛽ Tank full. Bail out (<kbd>E</kbd>) whenever you like.', 'live', 3000);
       break;
+    case 'party': {
+      const smug = player.role === 'smuggler';
+      if (ev.what === 'start') msg(smug ? `🎉 A boat party started ${esc(ev.place)}. Sell them something (<kbd>G</kbd>) and the police have a minute to shut it down.` : `🎉 A boat party started ${esc(ev.place)}. Keep an eye on it.`, '', 5000);
+      else if (ev.what === 'dosed') {
+        if (mine) msg(`💊 Delivered. Someone overdoses in ${ev.time} s unless the police break it up.`, 'big goal', 4500);
+        else msg(`💊 The smuggler dealt at the party ${esc(ev.place)}! Get there within ${ev.time} s or someone overdoses.`, 'big goal', 6000);
+      } else if (ev.what === 'raided') {
+        if (mine) msg('🚔 You broke up the party. Nobody overdoses tonight.', 'big', 3500);
+        else msg(`🚔 ${esc(ev.byName)} broke up the party ${esc(ev.place)}.`, smug ? 'warn' : 'goal', 3500);
+      } else if (ev.what === 'sunk') msg('🎉 The party boats are gone. Another party will start somewhere.', 'warn', 3500);
+      break;
+    }
+    case 'nodeal': {
+      const why = { far: 'Get right up to the party to deal.', cool: `Nothing left to sell. Restocked in ${ev.cool} s.`, dosed: 'They already have plenty.', noparty: 'No party on right now.' };
+      msg(why[ev.why] || 'Can’t deal here.', 'warn', 1800);
+      break;
+    }
     case 'bail':
       msg(ev.refueled ? 'Back on the jet surf with a full tank.' : `⚠ Bailed out early: tank at ${ev.fuel ?? 0}%.`, ev.refueled ? '' : 'warn', 2500);
       break;
@@ -735,7 +762,7 @@ function onSmugglerEvent(ev) {
 
 function onGameEvent(ev) {
   if (!fx) return;
-  if (['round', 'steal', 'bail', 'refuel', 'nosteal', 'exposed', 'bust', 'civram', 'phit', 'selfdestruct'].includes(ev.kind)) return onSmugglerEvent(ev);
+  if (['round', 'steal', 'bail', 'refuel', 'nosteal', 'exposed', 'bust', 'civram', 'phit', 'selfdestruct', 'party', 'nodeal'].includes(ev.kind)) return onSmugglerEvent(ev);
   if (ev.kind === 'goal') return onGoalEvent(ev);
   if (ev.kind === 'netfire' || ev.kind === 'nethit' || ev.kind === 'netmiss') return onNetEvent(ev);
   const camD = (x, z) => Math.hypot(camera.position.x - x, camera.position.z - z);
@@ -929,10 +956,19 @@ function smugglerHud() {
     return;
   }
   const clock = fmtTime(m.timeLeft || 0);
+  const pa = m.party;
   if (player.role === 'smuggler' && m.port) {
     const d = Math.hypot(m.port.x - player.x, m.port.z - player.z);
-    set('📦 SMUGGLER', `Reach Kotor port · ${fmtD(d)} · ${clock}${player.disguise ? ' · disguised' : ''}${m.exposed ? ' · SPOTTED' : ''}`);
+    let ptxt = '';
+    if (pa && pa.dosed) ptxt = ` · 💊 overdose in ${pa.odLeft}s`;
+    else if (pa) ptxt = ` · 🎉 party ${fmtD(Math.hypot(pa.x - player.x, pa.z - player.z))}${m.dealCool > 0 ? ` (restock ${m.dealCool}s)` : ''}`;
+    set('📦 SMUGGLER', `Reach Kotor port · ${fmtD(d)} · ${clock}${player.disguise ? ' · disguised' : ''}${m.exposed ? ' · SPOTTED' : ''}${ptxt}`);
     pointArrow(m.port.x, m.port.z, '#fbbf24', `KOTOR PORT · ${fmtD(d)}`);
+  } else if (pa && pa.dosed) {
+    // An overdose loses the round outright, so it outranks chasing the smuggler.
+    const d = Math.hypot(pa.x - player.x, pa.z - player.z);
+    set('💊 OVERDOSE IN ' + pa.odLeft + 's', `Break up the party ${pa.place} · ${fmtD(d)} · ${clock}`);
+    pointArrow(pa.x, pa.z, '#e879f9', `PARTY · ${fmtD(d)}`);
   } else {
     const q = m.quarry;
     const who = m.smugglerName || 'the smuggler';
@@ -949,7 +985,7 @@ function nearestStealable() {
   let best = null,
     bd = Infinity;
   for (const b of boats.boats.values()) {
-    if (!b.alive || b.kind === 'police' || b.smuggler) continue;
+    if (!b.alive || b.kind === 'police' || b.smuggler || gameMode?.party?.ids?.includes(b.id)) continue;
     const dx = player.x - b.x,
       dz = player.z - b.z;
     if (Math.abs(dx) > 300 || Math.abs(dz) > 300) continue;
@@ -971,6 +1007,11 @@ function updateActHint() {
     else {
       const b = nearestStealable();
       if (b) txt = `<kbd>E</kbd> steal ${esc(b.name)}`;
+    }
+    const pa = gameMode.party;
+    if (pa && !pa.dosed && Math.hypot(pa.x - player.x, pa.z - player.z) < (gameMode.dealRange || 45)) {
+      const g = gameMode.dealCool > 0 ? `💊 restocking, ${gameMode.dealCool}s` : '<kbd>G</kbd> 💊 sell to the party';
+      txt = txt ? `${txt} · ${g}` : g;
     }
   }
   el.innerHTML = txt;
@@ -1051,6 +1092,8 @@ function drawMarkers(c, proj, scale, edge = null) {
   const gb = gameMode?.goal ? boats.boats.get(gameMode.goal.boatId) : null;
   if (gb && gb.alive) ring(gb.x, gb.z, '#f43f5e');
   if (isSmuggler() && gameMode.port) ring(gameMode.port.x, gameMode.port.z, '#fbbf24');
+  const pa = isSmuggler() ? gameMode.party : null;
+  if (pa) ring(pa.x, pa.z, pa.dosed ? (Math.floor(performance.now() / 250) % 2 ? '#e879f9' : '#f43f5e') : '#e879f9', !pa.dosed);
   const q = isSmuggler() ? gameMode.quarry : null;
   if (q) ring(q.x, q.z, q.seen ? '#f43f5e' : '#94a3b8', !q.seen);
   for (const v of remotes.map.values()) {
@@ -1279,6 +1322,7 @@ renderer.setAnimationLoop(() => {
   if (myName) playerTag = setSurferLabel(player.group, playerTag, myName, player.health, player.role || '');
   if (playerTag) playerTag.sprite.visible = !player.disguise;
   updateBeacon(t);
+  updateParty(t);
   if (justFired) {
     justFired = false;
     muzzleFx();
@@ -1443,6 +1487,54 @@ function updateBeacon(t) {
   const nb = 1 + 0.9 * dayNight.B.night;
   beacon.children[0].material.opacity = (0.22 + Math.sin(t * 2) * 0.08) * nb;
   beacon.children[1].material.opacity = Math.min(1, 0.55 * nb);
+}
+
+// The Smuggler Run boat party: sweeping coloured light beams over the raft, the raid ring on the
+// water once it's been dosed, and the music, louder and clearer the closer the camera is.
+let partyFx = null;
+const partyColor = new THREE.Color();
+function updateParty(t) {
+  const pa = isSmuggler() && gameMode.phase === 'live' ? gameMode.party : null;
+  const cx = camera.position.x,
+    cz = camera.position.z;
+  if (!pa) {
+    if (partyFx) partyFx.visible = false;
+    audio.setParty(partyMusicUrl, Infinity);
+    return;
+  }
+  const dir = camera.getWorldDirection(new THREE.Vector3());
+  const camYaw = Math.atan2(dir.x, -dir.z);
+  audio.setParty(partyMusicUrl, Math.hypot(pa.x - cx, pa.z - cz), angleDiff(bearingOf(cx, cz, pa.x, pa.z), camYaw));
+  if (!partyFx) {
+    partyFx = new THREE.Group();
+    const beams = new THREE.Group();
+    for (let i = 0; i < 6; i++) {
+      const mat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.35, depthWrite: false, fog: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 5, 160, 8, 1, true).translate(0, 80, 0), mat);
+      beam.rotation.set(0.45, (i / 6) * Math.PI * 2, 0, 'YXZ');
+      beams.add(beam);
+    }
+    partyFx.add(beams);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(1, 1.06, 64).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthWrite: false }));
+    ring.position.y = 0.3;
+    partyFx.add(ring);
+    scene.add(partyFx);
+  }
+  partyFx.visible = true;
+  partyFx.position.set(pa.x, 2, pa.z);
+  const [beams, ring] = partyFx.children;
+  beams.rotation.y = t * (pa.dosed ? 1.6 : 0.7);
+  beams.children.forEach((b, i) => {
+    partyColor.setHSL((t * 0.15 + i / 6) % 1, 1, 0.55);
+    b.material.color.copy(partyColor);
+    b.material.opacity = (0.18 + 0.17 * Math.max(0, Math.sin(t * 8 + i * 1.3))) * (1 + dayNight.B.night);
+    b.rotation.x = 0.35 + Math.sin(t * 1.3 + i) * 0.2;
+  });
+  // The ring marks how close a cop has to get, once there's something to break up.
+  ring.visible = pa.dosed;
+  const r = gameMode.raidRange || 40;
+  ring.scale.set(r, 1, r);
+  ring.material.color.set(Math.floor(t * 4) % 2 ? 0xe879f9 : 0xf43f5e);
 }
 
 // ------------------------------------------------------------------ helpers

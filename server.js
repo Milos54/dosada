@@ -350,7 +350,7 @@ const server = http.createServer(async (req, res) => {
     return res.end(demBytes);
   }
   if (url === '/api/status') return json(res, 200, statusMsg());
-  if (PROD || !vite) return serveStatic(url, res);
+  if (PROD || !vite) return serveStatic(url, res, req);
   vite.middlewares(req, res);
 });
 
@@ -453,8 +453,9 @@ const MIME = {
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
+  '.mp3': 'audio/mpeg',
 };
-function serveStatic(url, res) {
+function serveStatic(url, res, req) {
   const root = path.join(__dirname, 'dist');
   let file = path.normalize(path.join(root, url === '/' ? 'index.html' : url));
   if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(root, 'index.html');
@@ -462,7 +463,21 @@ function serveStatic(url, res) {
     res.writeHead(500);
     return res.end('dist/ missing: run "npm run build" first, or start without --prod');
   }
-  res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+  const type = MIME[path.extname(file)] || 'application/octet-stream';
+  const size = fs.statSync(file).size;
+  // Byte ranges, so the browser can stream and loop the party music instead of refetching it.
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req?.headers.range || '');
+  if (m && (m[1] || m[2])) {
+    let start = m[1] ? +m[1] : Math.max(0, size - +m[2]);
+    let end = m[1] && m[2] ? Math.min(+m[2], size - 1) : size - 1;
+    if (start > end || start >= size) {
+      res.writeHead(416, { 'Content-Range': `bytes */${size}` });
+      return res.end();
+    }
+    res.writeHead(206, { 'Content-Type': type, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Accept-Ranges': 'bytes' });
+    return fs.createReadStream(file, { start, end }).pipe(res);
+  }
+  res.writeHead(200, { 'Content-Type': type, 'Content-Length': size, 'Accept-Ranges': 'bytes' });
   fs.createReadStream(file).pipe(res);
 }
 function loadDotEnv(file) {

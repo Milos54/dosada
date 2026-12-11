@@ -5,11 +5,16 @@
 // him as that boat until he bails out again. Firing, getting rammed (or netted, on the surf) blows his
 // cover for a few seconds. His bazooka has a long cooldown, only hits police, and kills in one shot.
 //
+// Somewhere deep in the bay a few boats are rafted up, blasting music: the party. The smuggler can
+// pull alongside and hand out drugs (G, long cooldown). From then on the police have OD_TIME to
+// reach the party and break it up, or someone overdoses and the police lose the round. A party the
+// police break up goes home and a new one starts elsewhere a little later.
+//
 // Police have nets and no bazooka. Ramming the smuggler hurts him, a lot more while he is netted.
 // Police rams hurt civilian boats too: sink one and the police lose the round. Dead police respawn.
 // The smuggler role rotates each round.
 import { toWorld, bearing } from '../geo.js';
-import { PLACE_LIST } from './places.js';
+import { PLACE_LIST, placeOf } from './places.js';
 import { SPEED } from './boatdata.js';
 import { SMUGGLER, disguiseFor, damage, knock } from './step.js';
 
@@ -22,6 +27,22 @@ const PORT_RADIUS = 150; // m around Kotor port that counts as arrived
 const PORT = [42.4255, 18.769];
 const SEA_START = [42.383, 18.545]; // open sea off Mamula, outside the bay
 const POLICE_POSTS = ['Kumbor', 'Bijela', 'Tivat', 'Verige', 'Herceg Novi', 'Perast'];
+// The party is only ever held deep inside the bay, well away from where the smuggler starts.
+const PARTY_SPOTS = ['Risan', 'Perast', 'Strp', 'Morinj', 'Kostanjica', 'Stoliv', 'Prčanj', 'Orahovac', 'Dobrota', 'Donja Lastva', 'Tivat', 'Krašići', 'Bijela', 'Baošići'];
+const PARTY_MIN_SEA = 6000; // m from the smuggler's start, as the crow flies
+const PARTY_MIN_PORT = 1200; // m from Kotor port, so dealing is a detour and not on the doorstep
+const PARTY_BOATS = [
+  ['yacht', 'M/Y Afterparty'],
+  ['yacht', 'M/Y Bass Drop'],
+  ['speed', 'Rent-a-boat Žurka'],
+  ['speed', 'Gliser Rave'],
+];
+const DEAL_RANGE = 45; // m from the middle of the raft to hand the stuff over
+const DEAL_COOL = 120; // s between deals
+const OD_TIME = 60; // s the police have to break up a party once the drugs are in
+const RAID_RANGE = 40; // m from the middle of the raft a cop has to reach to break it up
+const PARTY_NEXT = 25; // s after a party ends before the next one starts somewhere else
+let partySeq = 1;
 
 export function createSmugglerMode(ctx) {
   let phase = 'waiting'; // waiting | live | over
@@ -39,6 +60,9 @@ export function createSmugglerMode(ctx) {
   let spots = null;
   let postIdx = 0;
   let now = 0;
+  let party = null; // { ids, x, z, place, dosed, odT }
+  let partyT = 0; // s until the next party starts, while there is none
+  let dealCool = 0;
 
   const dt = ctx.dt;
   const joined = () => ctx.players().filter((p) => p.joined);
@@ -75,7 +99,7 @@ export function createSmugglerMode(ctx) {
     let best = null,
       bd = Infinity;
     for (const b of fleet.boats.values()) {
-      if (!b.alive || b.kind === 'police') continue;
+      if (!b.alive || b.kind === 'police' || b.party) continue;
       const dx = p.x - b.x,
         dz = p.z - b.z;
       const fx = Math.sin(b.h),
@@ -129,6 +153,100 @@ export function createSmugglerMode(ctx) {
     events.push(ev({ kind: 'bail', to: p.id, name: b ? b.name : '', refueled, fuel }));
   }
 
+  function partyBoats() {
+    const fleet = ctx.fleet();
+    return party && fleet ? party.ids.map((id) => fleet.get(id)).filter((b) => b && b.alive) : [];
+  }
+
+  function startParty(events) {
+    const w = ctx.world();
+    const g = geo();
+    const s = smug();
+    const cands = PLACE_LIST.filter((p) => PARTY_SPOTS.includes(p.name))
+      .map((p) => w.nearestWater(p.x, p.z, 70, 60))
+      .filter((p) => p && Math.hypot(p.x - g.sea.x, p.z - g.sea.z) > PARTY_MIN_SEA && Math.hypot(p.x - g.port.x, p.z - g.port.z) > PARTY_MIN_PORT);
+    // Not right next to the smuggler: he has to go and get there.
+    const far = cands.filter((p) => !s || Math.hypot(p.x - s.x, p.z - s.z) > 2500);
+    const pool = far.length ? far : cands;
+    if (!pool.length) return;
+    const at = pool[(Math.random() * pool.length) | 0];
+    const fleet = ctx.fleet();
+    const h = Math.random() * Math.PI * 2;
+    const ids = [];
+    // Rafted up side by side, bows roughly the same way.
+    PARTY_BOATS.forEach(([kind, name], i) => {
+      const off = (i - (PARTY_BOATS.length - 1) / 2) * 9;
+      let x = at.x + Math.cos(h) * off,
+        z = at.z + Math.sin(h) * off;
+      if (!w.isWater(x, z)) {
+        x = at.x;
+        z = at.z;
+      }
+      const b = fleet.make({ id: `party-${partySeq++}`, kind, name, x, z, h: h + (Math.random() - 0.5) * 0.15, anchored: true });
+      b.party = true;
+      ids.push(b.id);
+    });
+    party = { ids, x: at.x, z: at.z, place: placeOf(at.x, at.z), dosed: false, odT: 0 };
+    events.push(ev({ kind: 'party', what: 'start', place: party.place, x: party.x, z: party.z }));
+  }
+
+  /** The party is over: the boats weigh anchor and join the traffic. */
+  function endParty() {
+    for (const b of partyBoats()) {
+      b.anchored = false;
+      b.party = false;
+    }
+    party = null;
+    partyT = PARTY_NEXT;
+  }
+
+  /** Round over or mode gone: the party boats just vanish. */
+  function clearParty() {
+    const fleet = ctx.fleet();
+    if (party && fleet) for (const id of party.ids) fleet.boats.delete(id);
+    party = null;
+  }
+
+  function deal(p, events) {
+    if (!party || party.dosed) return events.push(ev({ kind: 'nodeal', to: p.id, why: party ? 'dosed' : 'noparty' }));
+    if (dealCool > 0) return events.push(ev({ kind: 'nodeal', to: p.id, why: 'cool', cool: Math.ceil(dealCool) }));
+    if (Math.hypot(p.x - party.x, p.z - party.z) > DEAL_RANGE) return events.push(ev({ kind: 'nodeal', to: p.id, why: 'far' }));
+    party.dosed = true;
+    party.odT = OD_TIME;
+    dealCool = DEAL_COOL;
+    events.push(ev({ kind: 'party', what: 'dosed', by: p.id, place: party.place, x: party.x, z: party.z, time: OD_TIME }));
+    // Handing things out at a rave gets you noticed.
+    expose(events, 'dealing');
+  }
+
+  function tickParty(events) {
+    if (dealCool > 0) dealCool = Math.max(0, dealCool - dt);
+    if (!party) {
+      partyT -= dt;
+      if (partyT <= 0) {
+        partyT = 5; // try again shortly if no spot was free
+        startParty(events);
+      }
+      return;
+    }
+    if (!partyBoats().length) {
+      // Sunk, every last one of them. Nobody left to overdose.
+      events.push(ev({ kind: 'party', what: 'sunk', place: party.place, x: party.x, z: party.z }));
+      endParty();
+      return;
+    }
+    if (!party.dosed) return;
+    for (const q of joined()) {
+      if (q.role !== 'police' || !q.alive || !q.playing) continue;
+      if (Math.hypot(q.x - party.x, q.z - party.z) > RAID_RANGE) continue;
+      events.push(ev({ kind: 'party', what: 'raided', by: q.id, byName: q.name || q.id, place: party.place, x: party.x, z: party.z }));
+      endParty();
+      return;
+    }
+    party.odT -= dt;
+    if (party.odT <= 0) end('smuggler', 'overdose', events);
+  }
+
   function startRound(events) {
     const list = joined();
     for (const p of list) if (!rotation.includes(p.id)) rotation.push(p.id);
@@ -143,6 +261,9 @@ export function createSmugglerMode(ctx) {
     stolen = null;
     result = null;
     postIdx = 0;
+    clearParty();
+    partyT = 0;
+    dealCool = 0;
     for (const p of ctx.players()) {
       p.role = p.id === smugId ? 'smuggler' : 'police';
       p.disguise = null;
@@ -163,6 +284,7 @@ export function createSmugglerMode(ctx) {
         events.push(ev({ kind: 'kill', boatId: b.id, by: '', x: b.x, z: b.z, pts: 0, name: b.name, boatKind: b.kind, live: !!b.live, len: b.len }));
       }
     }
+    clearParty();
     if (winner === 'smuggler' && s) s.goals = (s.goals || 0) + 1;
     if (winner === 'police') for (const p of joined()) if (p.role === 'police') p.goals = (p.goals || 0) + 1;
     phase = 'over';
@@ -174,6 +296,7 @@ export function createSmugglerMode(ctx) {
   function toWaiting(events) {
     const s = smug();
     if (s) dropBoat(s);
+    clearParty();
     phase = 'waiting';
     smugId = null;
     result = null;
@@ -243,9 +366,13 @@ export function createSmugglerMode(ctx) {
     heat: false, // the police are players, so no AI harbour police
     policeRam: true,
 
+    // Keep the party boats out of the traffic recycler.
+    pins: (b) => !!b.party,
+
     reset() {
       spots = null;
       stolen = null;
+      party = null;
       phase = 'waiting';
       smugId = null;
     },
@@ -292,6 +419,10 @@ export function createSmugglerMode(ctx) {
       if (p.disguise) bail(p, events);
       else stealNearest(p, events);
     },
+    onDeal(p, events) {
+      if (phase !== 'live' || p.role !== 'smuggler' || !p.alive || !p.playing) return;
+      deal(p, events);
+    },
     onKill(p, b, events) {
       if (phase === 'live' && p && p.role === 'police' && b.kind !== 'police') end('smuggler', 'civilian', events, p);
     },
@@ -299,6 +430,7 @@ export function createSmugglerMode(ctx) {
       rotation = rotation.filter((id) => id !== p.id);
       if (p.id === smugId && phase === 'live') {
         dropBoat(p);
+        clearParty();
         smugId = null;
         phase = 'over';
         t = OVER_TIME;
@@ -360,6 +492,8 @@ export function createSmugglerMode(ctx) {
         }
       }
       if (!s.alive) return end('police', 'busted', events);
+      tickParty(events);
+      if (phase !== 'live') return;
       if (Math.hypot(s.x - g.port.x, s.z - g.port.z) < PORT_RADIUS) return end('smuggler', 'port', events);
       if (t <= 0) return end('police', 'time', events);
     },
@@ -377,6 +511,10 @@ export function createSmugglerMode(ctx) {
         smugglerName: s ? s.name || s.id : '',
         port: g ? { x: g.port.x, z: g.port.z, r: PORT_RADIUS } : null,
         exposed: exposedT > 0,
+        party: party ? { x: party.x, z: party.z, place: party.place, ids: party.ids, dosed: party.dosed, odLeft: Math.max(0, Math.ceil(party.odT)) } : null,
+        dealCool: Math.ceil(dealCool),
+        dealRange: DEAL_RANGE,
+        raidRange: RAID_RANGE,
         result,
         roster: ctx
           .players()
