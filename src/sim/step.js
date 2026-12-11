@@ -29,7 +29,100 @@ export function disguiseFor(kind, len, beam, speedOf) {
   return { kind, len, beam, top: Math.max(8, speedOf * 1.6), turn: Math.max(0.18, Math.min(1.4, 14 / len)) };
 }
 
-export const EMPTY_INPUT = { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false, aimYaw: 0 };
+export const EMPTY_INPUT = { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false, aimYaw: 0, rudderL: false, rudderR: false, pitchUp: false, pitchDown: false };
+
+// F-16 stand-in. Speeds are arcade: fast for the bay, not a real jet.
+export const PLANE = {
+  top: 100, // m/s, ~360 km/h
+  accel: 32,
+  brake: 52,
+  coast: 4,
+  turn: 1.05, // rad/s, A/D and left/right arrows
+  rudder: 0.75, // rad/s, Q/E
+  rollRate: 2.4, // rad/s, hold to roll through inverted
+  pitchRate: 2.4, // rad/s, hold to loop over the top or under
+  spawnAlt: 55,
+  spawnSpeed: 42,
+  belly: 1.5, // metres of fuselage under the origin; touching the surface crashes
+};
+
+export function isPlane(p) {
+  return p?.craft === 'plane';
+}
+
+// Body axes: +X right wing, +Y canopy (opposite the belly), −Z nose.
+function qRotate(q, x, y, z) {
+  const tx = 2 * (q.y * z - q.z * y);
+  const ty = 2 * (q.z * x - q.x * z);
+  const tz = 2 * (q.x * y - q.y * x);
+  return {
+    x: x + q.w * tx + (q.y * tz - q.z * ty),
+    y: y + q.w * ty + (q.z * tx - q.x * tz),
+    z: z + q.w * tz + (q.x * ty - q.y * tx),
+  };
+}
+
+function qMul(a, b) {
+  return {
+    x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+  };
+}
+
+function qNormalize(q) {
+  const n = Math.hypot(q.x, q.y, q.z, q.w) || 1;
+  q.x /= n;
+  q.y /= n;
+  q.z /= n;
+  q.w /= n;
+  if (q.w < 0) {
+    q.x = -q.x;
+    q.y = -q.y;
+    q.z = -q.z;
+    q.w = -q.w;
+  }
+  return q;
+}
+
+export function planeQuat(p) {
+  return { x: p.qx || 0, y: p.qy || 0, z: p.qz || 0, w: p.qw == null ? 1 : p.qw };
+}
+
+/** Nose, canopy-up, and right wing, in world axes. */
+export function planeBasis(p) {
+  const q = planeQuat(p);
+  return {
+    nose: qRotate(q, 0, 0, -1),
+    up: qRotate(q, 0, 1, 0),
+    right: qRotate(q, 1, 0, 0),
+  };
+}
+
+export function orientPlane(p, h) {
+  const a = -h * 0.5;
+  p.qx = 0;
+  p.qy = Math.sin(a);
+  p.qz = 0;
+  p.qw = Math.cos(a);
+  p.h = h;
+  p.pitch = 0;
+  p.roll = 0;
+}
+
+function applyBodyRate(p, wx, wy, wz, dt) {
+  const q = planeQuat(p);
+  const mag = Math.hypot(wx, wy, wz);
+  const ang = mag * dt;
+  const s = ang < 1e-8 ? 0 : Math.sin(ang * 0.5) / mag;
+  const dq = { x: wx * s, y: wy * s, z: wz * s, w: Math.cos(ang * 0.5) };
+  const n = qNormalize(qMul(q, dq));
+  p.qx = n.x;
+  p.qy = n.y;
+  p.qz = n.z;
+  p.qw = n.w;
+}
 
 export function freshPlayer(x = 0, z = 0, h = 0) {
   return {
@@ -37,6 +130,14 @@ export function freshPlayer(x = 0, z = 0, h = 0) {
     z,
     h,
     y: 0,
+    alt: 0,
+    pitch: 0,
+    roll: 0,
+    qx: 0,
+    qy: 0,
+    qz: 0,
+    qw: 1,
+    craft: 'paddle',
     speed: 0,
     kx: 0,
     kz: 0,
@@ -67,9 +168,104 @@ export function freshPlayer(x = 0, z = 0, h = 0) {
   };
 }
 
-/** returns impact speed if we hit the shore. `env.wind(x, z)` -> { x, z } m/s drift (see sim/weather.js playWind). */
+/** Sea level over water, terrain height over land. A jet dies on either. */
+export function surfaceY(world, x, z) {
+  if (!world) return 0;
+  if (world.isWater(x, z)) return 0;
+  return world.heightAt(x, z);
+}
+
+function tickWeapons(p, dt) {
+  p.cool -= dt;
+  if (p.reload > 0) {
+    p.reload -= dt;
+    if (p.reload <= 0) p.ammo = MAG;
+  }
+  p.hurtT += dt;
+  if (p.hurtT > 5 && p.role !== 'smuggler') p.health = Math.min(100, p.health + dt * 3);
+}
+
+// Nose direction, including the jet's pitch. On a board, pitch is 0 so this is the old flat aim.
+export function noseDir(p) {
+  const aim = clamp(p.aimYaw || 0, -1.4, 1.4);
+  if (isPlane(p)) {
+    const b = planeBasis(p);
+    const c = Math.cos(aim);
+    const s = Math.sin(aim);
+    return {
+      x: b.nose.x * c + b.right.x * s,
+      y: b.nose.y * c + b.right.y * s,
+      z: b.nose.z * c + b.right.z * s,
+    };
+  }
+  const h = p.h + aim;
+  return { x: Math.sin(h), y: 0, z: -Math.cos(h) };
+}
+
+function stepPlane(p, dt, inp, world, env) {
+  const netted = (p.netT || 0) > 0;
+  if (netted) p.netT = Math.max(0, p.netT - dt);
+  if (!p.alive || !p.playing) return 0;
+  const slow = netted ? NET_SLOW_MUL : 1;
+  const top = PLANE.top * slow;
+  if (inp.up) p.speed = Math.min(top, p.speed + PLANE.accel * dt);
+  else if (inp.down) p.speed = Math.max(0, p.speed - PLANE.brake * dt);
+  else p.speed = Math.max(0, p.speed - PLANE.coast * dt);
+  if (p.speed > top) p.speed = Math.max(top, p.speed - 24 * dt);
+
+  const steer = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+  const rudder = (inp.rudderR ? 1 : 0) - (inp.rudderL ? 1 : 0);
+  const pitchDir = (inp.pitchUp ? 1 : 0) - (inp.pitchDown ? 1 : 0);
+  // Rates are in the jet's body, not the world. Positive pitch pulls the nose toward the canopy,
+  // away from the belly, so the same key dives when the jet is inverted.
+  applyBodyRate(p, pitchDir * PLANE.pitchRate, -(rudder * PLANE.rudder), -steer * PLANE.rollRate, dt);
+  // Left/right also yaw around the world up-axis, so the turn stays a turn even when the jet is inverted.
+  if (steer) {
+    const ang = -steer * PLANE.turn * dt;
+    const yw = { x: 0, y: Math.sin(ang * 0.5), z: 0, w: Math.cos(ang * 0.5) };
+    const n = qNormalize(qMul(yw, planeQuat(p)));
+    p.qx = n.x;
+    p.qy = n.y;
+    p.qz = n.z;
+    p.qw = n.w;
+  }
+  const nose = planeBasis(p).nose;
+  p.h = Math.atan2(nose.x, -nose.z);
+  p.pitch = Math.atan2(nose.y, Math.hypot(nose.x, nose.z) || 1e-6);
+
+  let vx = nose.x * p.speed + p.kx;
+  let vz = nose.z * p.speed + p.kz;
+  if (env?.wind) {
+    const w = env.wind(p.x, p.z);
+    vx += w.x * 0.25;
+    vz += w.z * 0.25;
+  }
+  p.x += vx * dt;
+  p.z += vz * dt;
+  p.alt = (p.alt || 0) + nose.y * p.speed * dt;
+  const k = Math.exp(-dt * 2.2);
+  p.kx *= k;
+  p.kz *= k;
+  p.boosting = false;
+  p.lean = p.roll || 0;
+  tickWeapons(p, dt);
+
+  const ground = surfaceY(world, p.x, p.z);
+  if (p.alt <= ground + PLANE.belly) {
+    p.alt = ground;
+    p.speed = 0;
+    p.health = 0;
+    p.alive = false;
+    p.hurtT = 0;
+    return 'crash';
+  }
+  return 0;
+}
+
+/** returns impact speed if we hit the shore, or 'crash' if a jet met the ground. `env.wind(x, z)` -> { x, z } m/s drift (see sim/weather.js playWind). */
 export function stepPlayer(p, dt, input, world, env) {
   const inp = input || EMPTY_INPUT;
+  if (isPlane(p)) return stepPlane(p, dt, inp, world, env);
   let bonk = 0;
   const netted = (p.netT || 0) > 0;
   if (netted) p.netT = Math.max(0, p.netT - dt);
@@ -101,14 +297,8 @@ export function stepPlayer(p, dt, input, world, env) {
     if (dis) turnRate = Math.min(turnRate, dis.turn);
     p.h += steer * turnRate * dt * (p.speed < -0.5 ? -1 : 1);
     p.lean += (-steer * Math.min(1, Math.abs(p.speed) / 22) * 0.45 - p.lean) * Math.min(1, dt * 6);
-    p.cool -= dt;
-    if (p.reload > 0) {
-      p.reload -= dt;
-      if (p.reload <= 0) p.ammo = MAG;
-    }
-    p.hurtT += dt;
     // The smuggler doesn't heal: every net and ram the police land should count.
-    if (p.hurtT > 5 && p.role !== 'smuggler') p.health = Math.min(100, p.health + dt * 3);
+    tickWeapons(p, dt);
   } else {
     p.boosting = false;
     p.speed *= 1 - Math.min(1, dt * 1.5);
@@ -159,6 +349,11 @@ export function knock(p, dx, dz, power) {
 
 // Bazooka muzzle in world metres. Local offset matches models.js (baz at the shoulder, tube tip at z=-0.85).
 export function muzzle(p) {
+  if (isPlane(p)) {
+    const dir = noseDir(p);
+    const nose = 8.2;
+    return { x: p.x + dir.x * nose, y: (p.alt || 0) + 0.4 + dir.y * nose, z: p.z + dir.z * nose };
+  }
   const aim = clamp(p.aimYaw || 0, -1.4, 1.4);
   const lx = 0.24 + Math.sin(aim) * 0.85;
   const lz = -0.1 - Math.cos(aim) * 0.85;

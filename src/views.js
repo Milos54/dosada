@@ -1,6 +1,6 @@
 // Other surfers and server rockets. No local physics: they are posed from snapshots.
 import * as THREE from 'three';
-import { makeSurfer, makeRocket, makeLabel, makeNet, makeNetWrap } from './models.js';
+import { makeSurfer, makeJet, makeRocket, makeLabel, makeNet, makeNetWrap } from './models.js';
 import { clamp, rand } from './geo.js';
 
 const ROLE_TAG = { smuggler: ['SMUGGLER · ', '#f43f5e'], police: ['POLICE · ', '#60a5fa'] };
@@ -34,24 +34,40 @@ export class RemoteSurfers {
     for (const s of players) {
       if (!s || s.id === selfId) continue;
       seen.add(s.id);
+      const craft = s.craft === 'plane' ? 'plane' : 'paddle';
       let v = this.map.get(s.id);
-      if (!v) {
-        const made = makeSurfer();
-        v = { ...made, id: s.id, tag: null, alive: true, wrap: makeNetWrap() };
+      if (!v || v.craft !== craft) {
+        if (v) {
+          this.scene.remove(v.group);
+          if (v.tag?.sprite) v.tag.sprite.userData.dispose();
+        }
+        const made = craft === 'plane' ? makeJet() : makeSurfer();
+        v = { ...made, craft, id: s.id, tag: null, alive: true, wrap: makeNetWrap() };
         v.group.add(v.wrap);
         this.scene.add(v.group);
         this.map.set(s.id, v);
       }
       v.tag = setSurferLabel(v.group, v.tag, s.name || s.id, s.hp, s.role || '');
+      if (v.tag?.sprite) v.tag.sprite.position.y = craft === 'plane' ? 5.6 : 2.55;
       v.role = s.role || '';
       const alive = s.alive !== false;
       const bob = Math.sin(t * 2.1 + s.id.charCodeAt(0)) * 0.08;
       const speed = s.speed || 0;
-      v.group.position.set(s.x, alive ? bob + Math.min(0.25, speed * 0.006) : Math.max(-2, v.group.position.y - dt * 0.8), s.z);
-      v.group.rotation.y = -s.h;
-      v.group.rotation.z = alive ? s.lean || 0 : clamp(v.group.rotation.z + dt * 1.5, -2, 2);
-      v.group.rotation.x = clamp(speed * 0.004, -0.1, 0.25);
-      v.rig.rotation.y = (s.lean || 0) * 0.3;
+      if (craft === 'plane') {
+        const alt = s.alt || 0;
+        v.group.position.set(s.x, alive ? alt : Math.max(0, v.group.position.y - dt * 6), s.z);
+        v.group.quaternion.set(s.qx || 0, s.qy || 0, s.qz || 0, s.qw == null ? 1 : s.qw);
+        if (v.flame) {
+          v.flame.visible = alive && speed > 8;
+          if (v.flame.visible) v.flame.scale.set(1, 1, 0.45 + speed / 100);
+        }
+      } else {
+        v.group.position.set(s.x, alive ? bob + Math.min(0.25, speed * 0.006) : Math.max(-2, v.group.position.y - dt * 0.8), s.z);
+        v.group.rotation.y = -s.h;
+        v.group.rotation.z = alive ? s.lean || 0 : clamp(v.group.rotation.z + dt * 1.5, -2, 2);
+        v.group.rotation.x = clamp(speed * 0.004, -0.1, 0.25);
+        v.rig.rotation.y = (s.lean || 0) * 0.3;
+      }
       const aim = clamp(s.aimYaw || 0, -1.4, 1.4);
       v.baz.rotation.y += (-aim - v.baz.rotation.y) * Math.min(1, dt * 12);
       v.wrap.visible = alive && (s.netT || 0) > 0;

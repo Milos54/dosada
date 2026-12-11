@@ -36,6 +36,8 @@
       .lbl { font-size: 12px; letter-spacing: 2px; opacity: .8; font-weight: 700; }
       #speedo { font-size: 46px; font-weight: 900; line-height: 1; margin-bottom: 10px; font-variant-numeric: tabular-nums; transition: color .2s; }
       #speedo small { font-size: 15px; font-weight: 700; margin-left: 6px; opacity: .75; }
+      #altread { font-size: 18px; font-weight: 800; letter-spacing: 1px; margin: -6px 0 10px; color: #bae6fd; }
+      #altread small { font-size: 12px; font-weight: 700; margin-left: 4px; opacity: .75; }
       #speedo.fast { color: #67e8f9; text-shadow: 0 0 18px rgba(34,211,238,.8); }
       #mousehint { bottom: 22px; left: 50%; transform: translateX(-50%); background: rgba(8,14,22,.6); padding: 8px 16px; border-radius: 999px; font-size: 14px; }
       #ammo { display: flex; gap: 6px; margin-top: 4px; align-items: center; }
@@ -90,7 +92,8 @@
       #lobbyplayers { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-bottom: 18px; }
       #lobbyplayers span { background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.2); border-radius: 999px; padding: 4px 12px; font-size: 15px; font-weight: 700; }
       #lobbyplayers span.me { border-color: #67e8f9; color: #67e8f9; }
-      #modes { display: grid; gap: 8px; margin: 0 auto 18px; max-width: 460px; }
+      #modes, #crafts, #joincrafts { display: grid; gap: 8px; margin: 0 auto 18px; max-width: 460px; }
+      #crafts, #joincrafts { grid-template-columns: 1fr 1fr; }
       .modebtn { pointer-events: auto; cursor: pointer; text-align: left; font: inherit; color: #fff; background: rgba(8,14,22,.45); border: 1px solid rgba(255,255,255,.25); border-radius: 12px; padding: 10px 14px; }
       .modebtn b { display: block; font-size: 17px; }
       .modebtn small { font-size: 13px; opacity: .75; }
@@ -162,6 +165,7 @@
     </div>
     <div class="hud" id="bl">
       <div id="speedo"><span id="kmh">0</span><small>km/h</small></div>
+      <div id="altread" class="hidden">ALT <span id="altm">0</span><small> m</small></div>
       <div class="lbl">HEALTH</div>
       <div class="bar" id="hp"><div style="width: 100%"></div></div>
       <div class="lbl">ROCKETS</div>
@@ -190,7 +194,7 @@
       <div class="card">
         <h1>DOSADA</h1>
         <div class="sub">Boka Bay traffic is boring. Jet-surf in with a short-range bazooka and fix that.</div>
-        <div class="keys">
+        <div class="keys" id="paddlekeys">
           <span><kbd>W</kbd> <kbd>S</kbd></span><span>throttle / brake</span>
           <span><kbd>A</kbd> <kbd>D</kbd></span><span>carve</span>
           <span><kbd>Shift</kbd></span><span>Tap: toggle BOOST · hold: boost while held (up to ~400 km/h)</span>
@@ -206,14 +210,31 @@
           <span><kbd>H</kbd></span><span>rules of the game mode</span>
           <span><kbd>N</kbd></span><span>mute</span>
         </div>
+        <div class="keys hidden" id="planekeys">
+          <span><kbd>W</kbd></span><span>throttle</span>
+          <span><kbd>S</kbd></span><span>slow down</span>
+          <span><kbd>A</kbd> <kbd>D</kbd> / <kbd>←</kbd> <kbd>→</kbd></span><span>turn, hold to roll upside down</span>
+          <span><kbd>Q</kbd> <kbd>E</kbd></span><span>rudder</span>
+          <span><kbd>↓</kbd> <kbd>↑</kbd></span><span>pitch off the belly, hold to loop</span>
+          <span>Mouse</span><span>look around &amp; aim · <kbd>C</kbd> recenter · <kbd>Esc</kbd> release</span>
+          <span><kbd>Space</kbd> / <kbd>Click</kbd></span><span>rockets, same as the paddle</span>
+          <span><kbd>F</kbd></span><span>fishing net</span>
+          <span>Ground</span><span>touch land or sea and the jet is gone</span>
+        </div>
         <div id="namestep">
           <input id="pname" class="pname" maxlength="16" placeholder="Your name" autocomplete="nickname" />
           <div class="namehint" id="namehint">Shown above your board, with your health.</div>
+          <div id="joinas" class="hidden">
+            <div class="lobbyhead">ENTER AS</div>
+            <div id="joincrafts"></div>
+          </div>
           <button class="go" id="gobtn">JOIN LOBBY</button>
         </div>
         <div id="lobby" class="hidden">
           <div class="lobbyhead">LOBBY <span id="lobbycount"></span></div>
           <div id="lobbyplayers"></div>
+          <div class="lobbyhead">ENTER AS</div>
+          <div id="crafts"></div>
           <div class="lobbyhead">GAME MODE</div>
           <div id="modes"></div>
           <div style="margin: -6px 0 16px"><button class="rulesbtn" id="lobbyrulesbtn">📖 How this mode works <kbd>H</kbd></button></div>
@@ -255,7 +276,7 @@
 
     <div class="overlay hidden" id="over">
       <div class="card">
-        <h1 style="font-size: 60px">WASHED UP</h1>
+        <h1 id="overtitle" style="font-size: 60px">WASHED UP</h1>
         <div class="sub" id="overtxt"></div>
         <button class="go" id="againbtn">AGAIN (R)</button>
       </div>

@@ -13,7 +13,7 @@ import { createNet } from './net.js';
 import { RemoteSurfers, RocketViews, NetViews, setSurferLabel } from './views.js';
 import { makeNetWrap } from './models.js';
 import { FLAVOUR, typeLabel } from './sim/boatdata.js';
-import { STEP, stepPlayer, spawnPose, NET_COOLDOWN, SMUGGLER } from './sim/step.js';
+import { STEP, stepPlayer, spawnPose, NET_COOLDOWN, SMUGGLER, PLANE, isPlane, noseDir, planeBasis } from './sim/step.js';
 import { describe } from './sim/weather.js';
 import { createWeather } from './weatherfx.js';
 import { createRain } from './rain.js';
@@ -110,8 +110,8 @@ addEventListener('resize', () => {
 
 // ------------------------------------------------------------------ state
 let world, boats, player, remotes, rocketViews, netViews, playerWrap;
-const state = { mode: 'loading', score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0, goals: 0, netCool: 0, best: Number(localStorage.getItem('dosada-best') || 0) };
-const input = { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false };
+const state = { mode: 'loading', score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0, goals: 0, netCool: 0, crashed: false, best: Number(localStorage.getItem('dosada-best') || 0) };
+const input = { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false, rudderL: false, rudderR: false, pitchUp: false, pitchDown: false };
 // The server's game mode and its current goal, from the latest snapshot.
 let gameMode = null;
 let lastSpawnN = null; // the server bumps spawnN when it respawns us (Smuggler Run does it on its own)
@@ -132,7 +132,7 @@ const deadRockets = new Set();
 let lobby = null;
 net.on('welcome', (m) => {
   // After a reconnect, put our name back so we're in the lobby (or the game) again.
-  if (myName) net.send({ type: 'play', name: myName });
+  if (myName) net.send({ type: 'play', name: myName, craft: myCraft });
   dayNight.setSetting(m.time);
   chatLog.innerHTML = '';
   for (const c of m.chat || []) addChat(c);
@@ -241,13 +241,19 @@ async function coastlineFromBrowser() {
 
 function respawnPlayer() {
   const s = spawnPose(world, 0);
+  player.setCraft(myCraft);
   player.reset(s.x, s.z, s.h);
-  camPos.set(s.x, 8, s.z + 20);
+  const py = isPlane(player) ? player.alt : 8;
+  camPos.set(s.x, py, s.z + 20);
   look.yaw = 0;
   look.pitch = 0.15;
 }
 
 let myName = '';
+let myCraft = 'paddle';
+try {
+  myCraft = sessionStorage.getItem('dosada-craft') === 'plane' ? 'plane' : 'paddle';
+} catch {}
 let playerTag = null;
 function readName() {
   return ($('pname').value || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 16);
@@ -266,7 +272,7 @@ function start() {
     sessionStorage.setItem('dosada-name', name);
   } catch {}
   audio.initAudio();
-  net.send({ type: 'play', name });
+  net.send({ type: 'play', name, craft: myCraft });
   if (lobby?.phase === 'playing') enterPlay();
   else {
     joinedLobby = true;
@@ -275,6 +281,37 @@ function start() {
 }
 
 const modeName = (id) => lobby?.modes?.find((m) => m.id === id)?.name || id;
+
+const CRAFTS = [
+  ['paddle', 'Paddle', 'Jet-surf the bay.'],
+  ['plane', 'Airplane', 'F-16 from behind. Touch the ground and you crash.'],
+];
+function craftHtml() {
+  return CRAFTS.map(([id, name, desc]) => `<button class="modebtn craftbtn${myCraft === id ? ' sel' : ''}" data-craft="${id}"><b>${esc(name)}</b><small>${esc(desc)}</small></button>`).join('');
+}
+function renderCraft() {
+  const html = craftHtml();
+  $('crafts').innerHTML = html;
+  $('joincrafts').innerHTML = html;
+  $('paddlekeys').classList.toggle('hidden', myCraft === 'plane');
+  $('planekeys').classList.toggle('hidden', myCraft !== 'plane');
+}
+function selectCraft(craft) {
+  myCraft = craft === 'plane' ? 'plane' : 'paddle';
+  try {
+    sessionStorage.setItem('dosada-craft', myCraft);
+  } catch {}
+  if (player) {
+    player.setCraft(myCraft);
+    if (myCraft === 'plane') {
+      player.alt = Math.max(player.alt || 0, PLANE.spawnAlt);
+      player.pitch = 0;
+      player.roll = 0;
+    } else player.alt = 0;
+  }
+  net.send({ type: 'craft', craft: myCraft });
+  renderCraft();
+}
 
 // On the water: either we pressed join mid-game, or someone started the game from the lobby.
 function enterPlay() {
@@ -289,7 +326,8 @@ function enterPlay() {
   lockMouse();
   $('mousehint').classList.toggle('hidden', mouseLocked());
   const id = lobby?.running || gameMode?.id;
-  if (id === 'smuggler') msg('📦 SMUGGLER RUN: one player smuggles into Kotor, everyone else is police.', 'big', 6000);
+  if (myCraft === 'plane') msg('✈ F-16: <kbd>W</kbd>/<kbd>S</kbd> throttle, <kbd>A</kbd>/<kbd>D</kbd> roll, <kbd>Q</kbd>/<kbd>E</kbd> rudder, <kbd>↓</kbd>/<kbd>↑</kbd> loop. Touch the ground and you crash.', 'big', 6500);
+  else if (id === 'smuggler') msg('📦 SMUGGLER RUN: one player smuggles into Kotor, everyone else is police.', 'big', 6000);
   else if (id === 'bounty') msg('🎯 BOUNTY: sink the target boat before anyone else. <kbd>F</kbd> throws a net at rivals.', 'big', 6000);
   else msg('Disrupt the traffic. The bazooka only reaches ~150 m, so get close.', 'big', 5000);
 }
@@ -300,7 +338,7 @@ function backToLobby() {
   state.mode = 'menu';
   menuOpen = false;
   joinedLobby = true;
-  Object.assign(state, { score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0, goals: 0, netCool: 0 });
+  Object.assign(state, { score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0, goals: 0, netCool: 0, crashed: false });
   history.length = 0;
   deadNoted = false;
   player.alive = true;
@@ -335,12 +373,14 @@ function renderStart() {
   const inLobby = lobby?.phase === 'lobby' && joinedLobby && lobby.players.some((p) => p.id === net.id);
   $('namestep').classList.toggle('hidden', inLobby);
   $('lobby').classList.toggle('hidden', !inLobby);
+  $('joinas').classList.toggle('hidden', inLobby || lobby?.phase !== 'playing');
+  renderCraft();
   if (!lobby) return;
   if (!inLobby) {
     const n = lobby.players.length;
     if (lobby.phase === 'playing') {
       $('gobtn').textContent = 'JOIN GAME';
-      $('namehint').textContent = `${modeName(lobby.running)} is on with ${n} player${n === 1 ? '' : 's'}. You'll paddle straight in.`;
+      $('namehint').textContent = `${modeName(lobby.running)} is on with ${n} player${n === 1 ? '' : 's'}. You'll head straight in.`;
     } else {
       $('gobtn').textContent = 'JOIN LOBBY';
       $('namehint').textContent = n ? `${n} in the lobby: ${lobby.players.map((p) => p.name).join(', ')}` : 'Shown above your board, with your health.';
@@ -348,7 +388,7 @@ function renderStart() {
     return;
   }
   $('lobbycount').textContent = `· ${lobby.players.length}/${lobby.max}`;
-  $('lobbyplayers').innerHTML = lobby.players.map((p) => `<span class="${p.id === net.id ? 'me' : ''}">${esc(p.name)}</span>`).join('');
+  $('lobbyplayers').innerHTML = lobby.players.map((p) => `<span class="${p.id === net.id ? 'me' : ''}">${esc(p.name)}${p.craft === 'plane' ? ' · F-16' : ''}</span>`).join('');
   $('modes').innerHTML = lobby.modes
     .map((m) => `<button class="modebtn${m.id === lobby.mode ? ' sel' : ''}" data-mode="${esc(m.id)}"><b>${esc(m.name)}</b><small>${esc(m.desc)}</small></button>`)
     .join('');
@@ -358,6 +398,12 @@ $('modes').addEventListener('click', (e) => {
   const b = e.target.closest('.modebtn');
   if (b) net.send({ type: 'mode', mode: b.dataset.mode });
 });
+function onCraftClick(e) {
+  const b = e.target.closest('.craftbtn');
+  if (b) selectCraft(b.dataset.craft);
+}
+$('crafts').addEventListener('click', onCraftClick);
+$('joincrafts').addEventListener('click', onCraftClick);
 $('startbtn').onclick = () => {
   audio.initAudio();
   net.send({ type: 'start' });
@@ -424,7 +470,7 @@ function restart() {
   overGen++;
   net.send({ type: 'respawn', seq });
   history.length = 0;
-  Object.assign(state, { score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0 });
+  Object.assign(state, { score: 0, combo: 0, comboT: 0, heat: 0, heatT: 0, kills: 0, crashed: false });
   player.alive = true;
   player.health = 100;
   player.ammo = MAG;
@@ -437,6 +483,8 @@ $('againbtn').onclick = restart;
 
 // ------------------------------------------------------------------ input
 const KEYMAP = { KeyW: 'up', ArrowUp: 'up', KeyS: 'down', ArrowDown: 'down', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right', ShiftLeft: 'boost', ShiftRight: 'boost', Space: 'fire', KeyF: 'net', KeyE: 'act' };
+const PLANE_KEY = { KeyQ: 'rudderL', KeyE: 'rudderR', ArrowUp: 'pitchDown', ArrowDown: 'pitchUp' };
+const flying = () => isPlane(player);
 const typing = () => ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName);
 addEventListener('keydown', (e) => {
   // Text fields handle their own keys; WASD in the chat or name box mustn't steer.
@@ -461,6 +509,11 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (menuOpen || rulesOpen()) return;
+  if (flying() && PLANE_KEY[e.code]) {
+    input[PLANE_KEY[e.code]] = true;
+    e.preventDefault();
+    return;
+  }
   if (KEYMAP[e.code]) {
     // Boost: a quick tap of Shift toggles it; holding Shift boosts only while held.
     if (KEYMAP[e.code] === 'boost') {
@@ -479,6 +532,11 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyC') look.yaw = 0;
 });
 addEventListener('keyup', (e) => {
+  if (PLANE_KEY[e.code]) {
+    input[PLANE_KEY[e.code]] = false;
+    // Up/down arrows pitch the jet. They must not also release the throttle.
+    if (flying() && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) return;
+  }
   if (KEYMAP[e.code] === 'boost') {
     if (boostTap) input.boost = performance.now() - boostTap.at < BOOST_TAP_MS ? !boostTap.was : false;
     boostTap = null;
@@ -576,7 +634,7 @@ function updateLook(dt) {
   }
   player.aimYaw = look.yaw;
 }
-const aimDir = () => ({ x: Math.sin(player.h + look.yaw), z: -Math.cos(player.h + look.yaw) });
+const aimDir = () => (isPlane(player) ? noseDir(player) : { x: Math.sin(player.h + look.yaw), y: 0, z: -Math.cos(player.h + look.yaw) });
 addEventListener('blur', () => {
   if (!BOT) Object.keys(input).forEach((k) => (input[k] = false));
 });
@@ -597,6 +655,7 @@ function reconcile(snap) {
   state.netCool = me.netCool || 0;
   player.role = me.role || '';
   player.disguise = me.disguise || null;
+  if ((me.craft || 'paddle') !== player.craft) player.setCraft(me.craft || 'paddle');
   if (me.spawnN != null && me.spawnN !== lastSpawnN) {
     // Placed again by the server: drop predictions made from the old spot.
     if (lastSpawnN !== null) {
@@ -622,9 +681,13 @@ function reconcile(snap) {
   // Only the server knows when a net lands, so always take its slow timer (and the refuels).
   player.netT = sim.netT;
   player.fuel = sim.fuel;
-  const err = Math.hypot(sim.x - player.x, sim.z - player.z);
+  const err = Math.hypot(sim.x - player.x, sim.z - player.z, (sim.alt || 0) - (player.alt || 0));
   const herr = Math.abs(angleDiff(sim.h, player.h));
-  if (err > 1 || herr > 0.35) copyMotion(player, sim);
+  const perr = isPlane(player) ? 0 : Math.abs((sim.pitch || 0) - (player.pitch || 0)) + Math.abs((sim.roll || 0) - (player.roll || 0));
+  const qa = planeBasis(sim).nose;
+  const qb = planeBasis(player).nose;
+  const qerr = isPlane(player) ? 1 - (qa.x * qb.x + qa.y * qb.y + qa.z * qb.z) : 0;
+  if (err > 1 || herr > 0.35 || perr > 0.25 || qerr > 0.02) copyMotion(player, sim);
 }
 function copyMotion(p, s) {
   p.x = s.x;
@@ -636,6 +699,13 @@ function copyMotion(p, s) {
   p.kz = s.kz || 0;
   p.netT = s.netT || 0;
   p.fuel = s.fuel ?? 1;
+  p.alt = s.alt || 0;
+  p.pitch = s.pitch || 0;
+  p.roll = s.roll || 0;
+  p.qx = s.qx || 0;
+  p.qy = s.qy || 0;
+  p.qz = s.qz || 0;
+  p.qw = s.qw == null ? 1 : s.qw;
 }
 function motionFrom(me) {
   return {
@@ -659,6 +729,15 @@ function motionFrom(me) {
     role: me.role || '',
     fuel: me.fuel ?? 1,
     disguise: me.disguise || null,
+    craft: me.craft || 'paddle',
+    alt: me.alt || 0,
+    pitch: me.pitch || 0,
+    roll: me.roll || 0,
+    qx: me.qx || 0,
+    qy: me.qy || 0,
+    qz: me.qz || 0,
+    qw: me.qw == null ? 1 : me.qw,
+    playing: true,
   };
 }
 
@@ -827,6 +906,15 @@ function onGameEvent(ev) {
     fx.shake += ev.police ? 0.6 : 0.35;
     audio.splash();
     if (ev.police) msg('🚔 Rammed by the harbour police!', 'warn', 1800);
+  } else if (ev.kind === 'crash' && ev.by === net.id) {
+    state.crashed = true;
+    msg(ev.what === 'boat' ? '💥 You flew into a ship.' : '💥 You flew into the ground.', 'big', 2500);
+    fx.explosion(ev.x, ev.y || 2, ev.z, 1.6, camD(ev.x, ev.z));
+    audio.boom(1, camD(ev.x, ev.z));
+    fx.shake += 1;
+  } else if (ev.kind === 'crash') {
+    fx.explosion(ev.x, ev.y || 2, ev.z, 1.2, camD(ev.x, ev.z));
+    audio.boom(0.8, camD(ev.x, ev.z));
   } else if (ev.kind === 'shore' && ev.by === net.id) {
     msg('🪨 That was the shore.', 'warn', 1500);
     fx.shake += 0.5;
@@ -874,6 +962,9 @@ function updateHud(dt, stats) {
   $('hp').firstChild.style.width = player.health + '%';
   $('kmh').textContent = Math.round(Math.abs(player.speed) * 3.6);
   $('speedo').classList.toggle('fast', player.speed > 60);
+  const air = isPlane(player);
+  $('altread').classList.toggle('hidden', !air);
+  if (air) $('altm').textContent = String(Math.max(0, Math.round(player.alt || 0)));
   $('hurt').style.opacity = player.hurtT < 0.4 ? String(0.9 - player.hurtT * 2) : player.health < 30 ? '0.35' : '0';
   hudT -= dt;
   if (hudT > 0) return;
@@ -1229,21 +1320,36 @@ const camPos = new THREE.Vector3(0, 10, 20),
 function updateCamera(dt, t) {
   const f = aimDir();
   if (state.mode === 'menu') {
+    camera.up.set(0, 1, 0);
     const a = t * 0.08;
-    desired.set(player.x + Math.sin(a) * 60, 22, player.z + Math.cos(a) * 60);
+    const py = isPlane(player) ? player.alt || PLANE.spawnAlt : 2;
+    desired.set(player.x + Math.sin(a) * 60, py + 18, player.z + Math.cos(a) * 60);
     camPos.lerp(desired, 1 - Math.exp(-dt * 2));
     camera.position.copy(camPos);
-    camera.lookAt(player.x, 2, player.z);
+    camera.lookAt(player.x, py, player.z);
     return;
   }
-  const sp = Math.max(0, player.speed);
-  const back = 13 + sp * 0.07 + (player.disguise ? player.disguise.len * 0.9 : 0);
-  const p = look.pitch + 0.12;
-  const flat = back * Math.cos(p);
-  desired.set(player.x - f.x * flat, Math.max(1.4, 2.5 + back * Math.sin(p)), player.z - f.z * flat);
+  const air = isPlane(player);
+  const spd = Math.max(0, player.speed);
+  const back = (air ? 26 : 13) + spd * (air ? 0.05 : 0.07) + (player.disguise ? player.disguise.len * 0.9 : 0);
+  if (air) {
+    const b = planeBasis(player);
+    const py = player.alt || 0;
+    // Stay behind the nose, but keep the horizon level. Roll tilts the jet, not the view.
+    const hx = Math.sin(player.h);
+    const hz = -Math.cos(player.h);
+    desired.set(player.x - b.nose.x * back, py - b.nose.y * back + 6, player.z - b.nose.z * back);
+    lookPt.set(player.x + b.nose.x * 14 + hx * 0.5, py + b.nose.y * 14 + 1.2, player.z + b.nose.z * 14 + hz * 0.5);
+    camera.up.set(0, 1, 0);
+  } else {
+    camera.up.set(0, 1, 0);
+    const p = look.pitch + 0.12;
+    const flat = back * Math.cos(p);
+    desired.set(player.x - f.x * flat, Math.max(1.4, 2.5 + back * Math.sin(p)), player.z - f.z * flat);
+    lookPt.set(player.x + f.x * 16, 2.2, player.z + f.z * 16);
+  }
   desired.y = Math.max(desired.y, world.heightAt(desired.x, desired.z) + 3);
   camPos.lerp(desired, 1 - Math.exp(-dt * (look.idle < 0.3 ? 14 : 7)));
-  lookPt.set(player.x + f.x * 16, 2.2, player.z + f.z * 16);
   camLook.lerp(lookPt, 1 - Math.exp(-dt * (look.idle < 0.3 ? 20 : 10)));
   camera.position.copy(camPos);
   const sh = fx.shake * fx.shake;
@@ -1251,7 +1357,7 @@ function updateCamera(dt, t) {
   camera.position.y += rand(-1, 1) * sh * 0.9;
   camera.lookAt(camLook);
   const fov = Math.min(88, 62 + Math.max(0, player.speed - 30) * 0.32);
-  if (player.boosting && sp > 60) fx.shake = Math.max(fx.shake, 0.12 + (sp - 60) * 0.003);
+  if (player.boosting && spd > 60) fx.shake = Math.max(fx.shake, 0.12 + (spd - 60) * 0.003);
   if (Math.abs(camera.fov - fov) > 0.05) {
     camera.fov += (fov - camera.fov) * Math.min(1, dt * 4);
     camera.updateProjectionMatrix();
@@ -1269,10 +1375,12 @@ function speedFx(dt, playing) {
     for (let i = 0; i < n; i++) {
       const side = rand(-14, 14);
       const ahead = rand(25, 70);
-      fx.smoke.spawn(player.x + f.x * ahead - f.z * side, rand(0.5, 7), player.z + f.z * ahead + f.x * side, 0, 0, 0, 1, 1, 1, rand(0.15, 0.35), rand(0.4, 0.8), { alpha: 0.55 });
+      const gy = isPlane(player) ? (player.alt || 0) + rand(-2, 2) : rand(0.5, 7);
+      fx.smoke.spawn(player.x + f.x * ahead - f.z * side, gy, player.z + f.z * ahead + f.x * side, 0, 0, 0, 1, 1, 1, rand(0.15, 0.35), rand(0.4, 0.8), { alpha: 0.55 });
     }
     const tail = sp / MAX_BOOST;
-    for (let i = 0; i < 3; i++) fx.smoke.spawn(player.x - f.x * 1.6, 0.6, player.z - f.z * 1.6, -f.x * rand(5, 15) + rand(-2, 2), rand(4, 10) * tail, -f.z * rand(5, 15) + rand(-2, 2), 0.95, 0.98, 1, rand(0.6, 1.4), rand(0.6, 1.1), { grav: -16, grow: 2.5, alpha: 0.7 });
+    const tailY = isPlane(player) ? player.alt || 0 : 0.6;
+    for (let i = 0; i < 3; i++) fx.smoke.spawn(player.x - f.x * 1.6, tailY, player.z - f.z * 1.6, -f.x * rand(5, 15) + rand(-2, 2), rand(4, 10) * tail, -f.z * rand(5, 15) + rand(-2, 2), 0.95, 0.98, 1, rand(0.6, 1.4), rand(0.6, 1.1), { grav: -16, grow: 2.5, alpha: 0.7 });
   }
   const sonic = sp > MAX_BOOST * 0.88;
   if (sonic && !wasSonic) {
@@ -1290,7 +1398,7 @@ function stepLocal(dt, playing) {
   if (playing) updateLook(dt);
   physAcc += dt;
   let n = 0;
-  const pin = playing ? input : { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false };
+  const pin = playing ? input : { up: false, down: false, left: false, right: false, boost: false, fire: false, net: false, act: false, rudderL: false, rudderR: false, pitchUp: false, pitchDown: false };
   while (physAcc >= STEP && n < 4) {
     physAcc -= STEP;
     n++;
@@ -1307,13 +1415,19 @@ function stepLocal(dt, playing) {
         net: !!pin.net,
         act: !!pin.act,
         aimYaw: player.aimYaw || 0,
+        rudderL: !!pin.rudderL,
+        rudderR: !!pin.rudderR,
+        pitchUp: !!pin.pitchUp,
+        pitchDown: !!pin.pitchDown,
       };
       history.push(rec);
       if (history.length > 90) history.shift();
       net.send({ type: 'input', ...rec });
     }
     const keep = { ammo: player.ammo, reload: player.reload, cool: player.cool, health: player.health, alive: player.alive, hurtT: player.hurtT };
-    stepPlayer(player, STEP, pin, world, weather.env);
+    // In the lobby the server holds a jet in place. Stepping it here would walk it off that spot.
+    player.playing = !!playing;
+    if (!(isPlane(player) && !playing)) stepPlayer(player, STEP, pin, world, weather.env);
     Object.assign(player, keep);
     const armed = player.role === 'smuggler' ? player.cool <= 0 : player.role !== 'police';
     if (playing && pin.fire && armed && performance.now() >= nextShot && player.ammo > 0 && player.reload <= 0 && player.alive) {
@@ -1349,6 +1463,7 @@ renderer.setAnimationLoop(() => {
   player.pose(dt, t, playing ? input : null, Math.min(physAcc, STEP));
   player.setDisguise(player.disguise);
   if (myName) playerTag = setSurferLabel(player.group, playerTag, myName, player.health, player.role || '');
+  if (playerTag?.sprite) playerTag.sprite.position.y = isPlane(player) ? 5.6 : 2.55;
   if (playerTag) playerTag.sprite.visible = !player.disguise;
   updateBeacon(t);
   updateParty(t);
@@ -1381,7 +1496,15 @@ renderer.setAnimationLoop(() => {
   audio.setSiren(playing ? sirenLevel : 0);
   audio.setEngine(playing ? player.speed : 0);
 
-  if (Math.abs(player.speed) > 3) {
+  if (isPlane(player) && playing && player.alive && player.speed > 12) {
+    const nose = planeBasis(player).nose;
+    const tail = 7.2;
+    const x = player.x - nose.x * tail;
+    const y = (player.alt || 0) - nose.y * tail;
+    const z = player.z - nose.z * tail;
+    const hot = input.up ? 1 : 0.4;
+    fx.fire.spawn(x, y, z, -nose.x * rand(8, 18), -nose.y * rand(8, 18), -nose.z * rand(8, 18), 1, 0.45 + hot * 0.4, 0.12, rand(0.5, 1.1), rand(0.15, 0.35), { grow: 1.2, drag: 1.5 });
+  } else if (!isPlane(player) && Math.abs(player.speed) > 3) {
     const f = player.forward();
     const n = Math.abs(player.speed) > 35 ? 3 : 1;
     for (let i = 0; i < n; i++) fx.foam(player.x - f.x * 1.3 + rand(-0.3, 0.3), player.z - f.z * 1.3 + rand(-0.3, 0.3), rand(0.6, 1.1), 0.45, -f.z * rand(-2, 2), f.x * rand(-2, 2));
@@ -1422,7 +1545,8 @@ renderer.setAnimationLoop(() => {
     }
     setTimeout(() => {
       if (generation !== overGen || state.mode !== 'over') return;
-      const goalsTxt = gameMode?.id === 'bounty' ? `<br>Goal points: <b>${state.goals}</b> (kept when you paddle back out)` : '';
+      $('overtitle').textContent = state.crashed ? 'CRASHED' : 'WASHED UP';
+      const goalsTxt = gameMode?.id === 'bounty' ? `<br>Goal points: <b>${state.goals}</b> (kept when you head back out)` : '';
       $('overtxt').innerHTML = `Score <b>${state.score.toLocaleString()}</b> · ${state.kills} boats sunk<br>Best: ${state.best.toLocaleString()}${goalsTxt}`;
       $('over').classList.remove('hidden');
     }, 1200);
