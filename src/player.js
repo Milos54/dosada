@@ -18,7 +18,7 @@ export class Player {
     this.reset(0, 0, 0);
   }
   reset(x, z, h) {
-    Object.assign(this, { x, z, h, y: 0, speed: 0, kx: 0, kz: 0, boost: 1, health: 100, ammo: MAG, reload: 0, cool: 0, lean: 0, hurtT: 99, alive: true, airT: 0 });
+    Object.assign(this, { x, z, h, y: 0, speed: 0, kx: 0, kz: 0, health: 100, ammo: MAG, reload: 0, cool: 0, lean: 0, hurtT: 99, alive: true, airT: 0 });
     this.group.visible = true;
     this.group.rotation.set(0, -h, 0);
   }

@@ -441,7 +441,10 @@ addEventListener('keydown', (e) => {
   }
   if (menuOpen) return;
   if (KEYMAP[e.code]) {
-    input[KEYMAP[e.code]] = true;
+    // Boost is a toggle: each Shift press flips it; key repeat and keyup leave it alone.
+    if (KEYMAP[e.code] === 'boost') {
+      if (!e.repeat) input.boost = !input.boost;
+    } else input[KEYMAP[e.code]] = true;
     e.preventDefault();
   }
   if (e.code === 'KeyR' && state.mode === 'over') restart();
@@ -452,7 +455,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyC') look.yaw = 0;
 });
 addEventListener('keyup', (e) => {
-  if (KEYMAP[e.code]) input[KEYMAP[e.code]] = false;
+  if (KEYMAP[e.code] && KEYMAP[e.code] !== 'boost') input[KEYMAP[e.code]] = false;
 });
 
 // ------------------------------------------------------------------ chat
@@ -602,7 +605,6 @@ function copyMotion(p, s) {
   p.lean = s.lean || 0;
   p.kx = s.kx || 0;
   p.kz = s.kz || 0;
-  if (s.boost != null) p.boost = s.boost;
   p.netT = s.netT || 0;
   p.fuel = s.fuel ?? 1;
 }
@@ -615,7 +617,6 @@ function motionFrom(me) {
     speed: me.speed || 0,
     kx: me.kx || 0,
     kz: me.kz || 0,
-    boost: me.boost != null ? me.boost : 1,
     health: me.hp,
     ammo: me.ammo,
     reload: me.reload || 0,
@@ -842,7 +843,6 @@ const ammoEl = $('ammo');
 let hudT = 0;
 function updateHud(dt, stats) {
   $('hp').firstChild.style.width = player.health + '%';
-  $('bo').firstChild.style.width = player.boost * 100 + '%';
   $('kmh').textContent = Math.round(Math.abs(player.speed) * 3.6);
   $('speedo').classList.toggle('fast', player.speed > 60);
   $('hurt').style.opacity = player.hurtT < 0.4 ? String(0.9 - player.hurtT * 2) : player.health < 30 ? '0.35' : '0';
@@ -1356,7 +1356,7 @@ renderer.setAnimationLoop(() => {
     const f = player.forward();
     const n = Math.abs(player.speed) > 35 ? 3 : 1;
     for (let i = 0; i < n; i++) fx.foam(player.x - f.x * 1.3 + rand(-0.3, 0.3), player.z - f.z * 1.3 + rand(-0.3, 0.3), rand(0.6, 1.1), 0.45, -f.z * rand(-2, 2), f.x * rand(-2, 2));
-    if (input.boost && player.boost > 0.02 && playing) fx.smoke.spawn(player.x - f.x * 1.4, 0.4, player.z - f.z * 1.4, -f.x * 8 + rand(-1, 1), rand(2, 5), -f.z * 8 + rand(-1, 1), 0.95, 0.98, 1, 0.8, 0.6, { grav: -10, grow: 2, alpha: 0.8 });
+    if (input.boost && playing) fx.smoke.spawn(player.x - f.x * 1.4, 0.4, player.z - f.z * 1.4, -f.x * 8 + rand(-1, 1), rand(2, 5), -f.z * 8 + rand(-1, 1), 0.95, 0.98, 1, 0.8, 0.6, { grav: -10, grow: 2, alpha: 0.8 });
   }
 
   fx.update(dt);

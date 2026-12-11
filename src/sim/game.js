@@ -226,7 +226,6 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
       alive: p.alive,
       heat: p.heat || 0,
       score: p.score || 0,
-      boost: p.boost,
       kx: p.kx,
       kz: p.kz,
       cool: p.cool,
@@ -550,7 +549,6 @@ export function createGame(getVessels, defaultMode, getWeather, timeOfDay = { mo
       }
       if (hit) {
         hit.netT = NET_SLOW_TIME;
-        hit.boost = Math.min(hit.boost, 0.5);
         const owner = players.get(n.owner);
         events.push({ type: 'event', kind: 'nethit', id: n.id, by: n.owner, byName: owner ? owner.name || owner.id : '', target: hit.id, targetName: hit.name || hit.id, x: hit.x, z: hit.z });
         mode.onNetHit?.(hit, owner, events);

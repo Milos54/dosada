@@ -86,7 +86,7 @@ How the light is put together is in `docs/daynight.md`.
 |---|---|
 | W / S | throttle / brake |
 | A / D | carve |
-| Shift | BOOST, up to ~400 km/h (sonic boom included) |
+| Shift | toggle BOOST, up to ~400 km/h (sonic boom included) |
 | Mouse | look around and aim (click to capture, Esc to release, or right-drag) · C recenters |
 | Space / click | bazooka, fires where you look (~150 m range, light homing) |
 | E | Smuggler Run: steal the boat you're alongside, or bail out of it |

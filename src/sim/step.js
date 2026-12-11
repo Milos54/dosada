@@ -16,7 +16,6 @@ export const NET_LIFE = 1.3; // s, so ~140 m of reach from a standstill
 export const SMUGGLER = {
   cruise: 38, // police surf cruises at 30
   boostTop: 125, // police boost tops out at MAX_BOOST (110)
-  boostDrain: 0.1, // boost meter lasts longer than the police's 0.15
   dryTop: 6, // out of fuel: paddling
   burnBoost: 1 / 45, // a full tank is 45 s of pure boost...
   burnCruise: 1 / 150, // ...or 2.5 min at cruise
@@ -41,7 +40,6 @@ export function freshPlayer(x = 0, z = 0, h = 0) {
     speed: 0,
     kx: 0,
     kz: 0,
-    boost: 1,
     health: 100,
     ammo: MAG,
     reload: 0,
@@ -81,7 +79,7 @@ export function stepPlayer(p, dt, input, world, env) {
     const sm = p.role === 'smuggler';
     const dis = sm ? p.disguise : null;
     const dry = sm && !dis && (p.fuel ?? 1) <= 0;
-    const boosting = !!(inp.boost && !inp.down && p.boost > 0.02 && !netted && !dis && !dry);
+    const boosting = !!(inp.boost && !inp.down && !netted && !dis && !dry);
     p.boosting = boosting;
     const cruise = dis ? dis.top : dry ? SMUGGLER.dryTop : sm ? SMUGGLER.cruise : 30;
     const top = boosting ? (sm ? SMUGGLER.boostTop : MAX_BOOST) : cruise;
@@ -97,8 +95,6 @@ export function stepPlayer(p, dt, input, world, env) {
     // A net drags you down hard, even from full boost.
     if (p.speed > maxS) p.speed -= Math.min(p.speed - maxS, (netted ? 70 : 14) * dt);
     p.speed = Math.max(p.speed, dis ? -3 : -7);
-    const drain = sm ? SMUGGLER.boostDrain : 0.15;
-    p.boost = boosting ? Math.max(0, p.boost - dt * drain) : Math.min(1, p.boost + dt * (p.speed > 35 ? 0.06 : 0.16));
     if (sm && !dis && !dry) p.fuel = Math.max(0, (p.fuel ?? 1) - dt * (boosting ? SMUGGLER.burnBoost : inp.up ? SMUGGLER.burnCruise : SMUGGLER.burnIdle));
     const steer = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
     let turnRate = 2.1 - Math.min(1, Math.abs(p.speed) / 90) * 1.1;
