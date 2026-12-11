@@ -505,11 +505,19 @@ addEventListener('mousedown', (e) => {
   if (e.button === 2) look.drag = true;
   if (e.button === 0) {
     if (!mouseLocked() && e.target === canvas) lockMouse();
-    else input.fire = true;
+    else {
+      // Police have no bazooka: the click throws the net instead.
+      clickAction = player.role === 'police' ? 'net' : 'fire';
+      input[clickAction] = true;
+    }
   }
 });
+let clickAction = null;
 addEventListener('mouseup', (e) => {
-  if (e.button === 0) input.fire = false;
+  if (e.button === 0 && clickAction) {
+    input[clickAction] = false;
+    clickAction = null;
+  }
   if (e.button === 2) look.drag = false;
 });
 addEventListener('contextmenu', (e) => e.preventDefault());
@@ -680,18 +688,18 @@ function onSmugglerEvent(ev) {
     case 'round':
       if (ev.phase === 'start') {
         if (ev.smuggler === net.id) msg('📦 YOU ARE THE SMUGGLER. Get to Kotor port. <kbd>E</kbd> next to a boat steals it: disguise + full tank.', 'big goal', 8000);
-        else msg(`🚔 You're police. ${esc(ev.smugglerName)} is smuggling into Kotor. Net him (<kbd>F</kbd>), then ram. Don't sink civilians!`, 'big', 8000);
+        else msg(`🚔 You're police. ${esc(ev.smugglerName)} is smuggling into Kotor. Net him (<kbd>Click</kbd> or <kbd>F</kbd>), then ram. Don't sink civilians!`, 'big', 8000);
       } else if (ev.phase === 'end') msg(resultText(ev), 'big goal', 7000);
       else msg('Waiting for a second player to start Smuggler Run…', 'warn', 5000);
       break;
     case 'steal':
-      msg(`🥷 Disguised as ${esc(ev.name)}. Stay aboard ${ev.refuel || 5} s to refill the tank. <kbd>E</kbd> to bail out.`, 'big', 4000);
+      msg(`🥷 Disguised as ${esc(ev.name)}. The tank fills while you're aboard: ${ev.refuel || 5} s for a full one. <kbd>E</kbd> to bail out.`, 'big', 4000);
       break;
     case 'refuel':
       msg('⛽ Tank full. Bail out (<kbd>E</kbd>) whenever you like.', 'live', 3000);
       break;
     case 'bail':
-      msg(ev.refueled ? 'Back on the jet surf with a full tank.' : '⚠ Bailed out too early: no fuel taken on.', ev.refueled ? '' : 'warn', 2500);
+      msg(ev.refueled ? 'Back on the jet surf with a full tank.' : `⚠ Bailed out early: tank at ${ev.fuel ?? 0}%.`, ev.refueled ? '' : 'warn', 2500);
       break;
     case 'nosteal':
       msg('No boat close enough. Get right alongside one.', 'warn', 1800);
@@ -823,7 +831,7 @@ function updateHud(dt, stats) {
   const stars = Math.ceil(state.heat - 0.01);
   $('heat').innerHTML = '<b>' + '★'.repeat(Math.max(0, stars)) + '</b>' + '★'.repeat(Math.max(0, 5 - stars));
   let s = '';
-  if (player.role === 'police') s = '<span class="nob">No bazooka: net (F), then ram</span>';
+  if (player.role === 'police') s = '<span class="nob">No bazooka: net (click/F), then ram</span>';
   else if (player.role === 'smuggler') s = player.cool > 0 ? `<i class="e"></i><span>BAZOOKA ${Math.ceil(player.cool)}s</span>` : '<i></i><span>BAZOOKA READY</span>';
   else {
     for (let i = 0; i < MAG; i++) s += `<i class="${i < player.ammo && player.reload <= 0 ? '' : 'e'}"></i>`;
@@ -835,7 +843,7 @@ function updateHud(dt, stats) {
   $('fuelwrap').classList.toggle('hidden', player.role !== 'smuggler');
   if (player.role === 'smuggler') {
     $('fuel').firstChild.style.width = (player.fuel ?? 1) * 100 + '%';
-    $('fuellbl').textContent = player.disguise ? 'FUEL · in a stolen boat' : player.fuel <= 0 ? 'FUEL · EMPTY, steal a boat (E)' : 'FUEL';
+    $('fuellbl').textContent = player.disguise ? ((player.fuel ?? 1) >= 1 ? 'FUEL · full' : 'FUEL · refuelling') : player.fuel <= 0 ? 'FUEL · EMPTY, steal a boat (E)' : 'FUEL';
     $('fuel').classList.toggle('low', (player.fuel ?? 1) < 0.25);
   }
   updateActHint();
@@ -959,7 +967,7 @@ function updateActHint() {
   const el = $('acthint');
   let txt = '';
   if (isSmuggler() && gameMode.phase === 'live' && player.role === 'smuggler' && player.alive) {
-    if (player.disguise) txt = (player.fuel ?? 1) >= 1 ? '<kbd>E</kbd> bail out onto the jet surf (full tank)' : '<kbd>E</kbd> bail out · refuelling, stay aboard';
+    if (player.disguise) txt = (player.fuel ?? 1) >= 1 ? '<kbd>E</kbd> bail out onto the jet surf (full tank)' : `<kbd>E</kbd> bail out · refuelling ${Math.round((player.fuel ?? 1) * 100)}%`;
     else {
       const b = nearestStealable();
       if (b) txt = `<kbd>E</kbd> steal ${esc(b.name)}`;
@@ -973,7 +981,7 @@ function updateNetHud() {
   $('netwrap').classList.toggle('hidden', player.role === 'smuggler');
   const ready = state.netCool <= 0;
   $('netbar').firstChild.style.width = (ready ? 100 : (1 - state.netCool / NET_COOLDOWN) * 100) + '%';
-  $('netlbl').textContent = ready ? 'NET READY · F' : `NET ${Math.ceil(state.netCool)}s`;
+  $('netlbl').textContent = ready ? (player.role === 'police' ? 'NET READY · CLICK/F' : 'NET READY · F') : `NET ${Math.ceil(state.netCool)}s`;
   $('netlbl').classList.toggle('ready', ready);
   $('netted').classList.toggle('hidden', !(player.netT > 0 && player.alive));
 }

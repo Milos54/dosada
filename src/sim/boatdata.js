@@ -1,6 +1,6 @@
 // Shared boat numbers. No meshes: the server and the browser both import this.
 
-export const SPEED = { ferry: 5, cruise: 5, passenger: 7, cargo: 6, sail: 4, yacht: 9, speed: 15, fishing: 4, tug: 6, police: 31 };
+export const SPEED = { ferry: 6, cruise: 6, passenger: 9, cargo: 7.5, sail: 5, yacht: 11, speed: 19, fishing: 5, tug: 7.5, police: 31 };
 export const POINTS = { ferry: 1500, cruise: 6000, passenger: 900, cargo: 2500, sail: 400, yacht: 1200, speed: 300, fishing: 350, tug: 800, police: 2000 };
 export const DIMS = { ferry: [62, 15], cruise: [250, 32], passenger: [24, 7], cargo: [110, 18], sail: [12, 4], yacht: [24, 6], speed: [7, 2.6], fishing: [14, 4.5], tug: [28, 9], police: [11, 3.4] };
 export const LABELS = { ferry: 'Ferry', cruise: 'Cruise ship', passenger: 'Excursion boat', cargo: 'Cargo', sail: 'Sailboat', yacht: 'Yacht', speed: 'Rent-a-boat', fishing: 'Fishing boat', tug: 'Tug', police: 'POLICE' };

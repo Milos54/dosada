@@ -2,7 +2,7 @@
 //
 // The smuggler starts out at sea and has to reach Kotor port. He is faster than the police on the
 // jet surf but burns fuel; he refuels by stealing civilian boats (action key), which also disguises
-// him as that boat until he bails out again. Firing, getting netted or getting rammed blows his
+// him as that boat until he bails out again. Firing, getting rammed (or netted, on the surf) blows his
 // cover for a few seconds. His bazooka has a long cooldown, only hits police, and kills in one shot.
 //
 // Police have nets and no bazooka. Ramming the smuggler hurts him, a lot more while he is netted.
@@ -17,7 +17,7 @@ const ROUND_TIME = 12 * 60; // s; if time runs out the police win
 const OVER_TIME = 8; // s of results before the next round
 const RESPAWN_TIME = 3; // s before dead police come back
 const EXPOSE_TIME = 10; // s the smuggler stays visible after blowing his cover
-const REFUEL_TIME = 5; // s the smuggler has to stay in a stolen boat before its tank is his
+const REFUEL_TIME = 5; // s aboard a stolen boat to fill up; the tank fills gradually, so bailing early leaves it part-full
 const PORT_RADIUS = 150; // m around Kotor port that counts as arrived
 const PORT = [42.4255, 18.769];
 const SEA_START = [42.383, 18.545]; // open sea off Mamula, outside the bay
@@ -35,6 +35,7 @@ export function createSmugglerMode(ctx) {
   let lastSeen = null;
   let stolen = null; // what the smuggler is driving, so it can be faked for the police and put back
   let boardT = 0; // s aboard the stolen boat; at REFUEL_TIME the tank is topped up
+  let boardFuel = 1; // tank level when he boarded: it fills linearly from here to full over REFUEL_TIME
   let spots = null;
   let postIdx = 0;
   let now = 0;
@@ -96,6 +97,7 @@ export function createSmugglerMode(ctx) {
     p.disguise = disguiseFor(best.kind, best.len, best.beam, SPEED[best.kind] || 8);
     Object.assign(p, { x: best.x, z: best.z, h: best.h, speed: best.speed, kx: 0, kz: 0 });
     boardT = 0;
+    boardFuel = p.fuel ?? 1;
     events.push(ev({ kind: 'steal', to: p.id, name: best.name, boatKind: best.kind, refuel: REFUEL_TIME }));
   }
 
@@ -111,6 +113,7 @@ export function createSmugglerMode(ctx) {
   function bail(p, events) {
     const b = dropBoat(p);
     const refueled = (p.fuel ?? 1) >= 1;
+    const fuel = Math.round((p.fuel ?? 1) * 100);
     if (b) {
       // Step off to the side so we're not inside the hull.
       const w = ctx.world();
@@ -123,7 +126,7 @@ export function createSmugglerMode(ctx) {
       }
     }
     p.speed = 0;
-    events.push(ev({ kind: 'bail', to: p.id, name: b ? b.name : '', refueled }));
+    events.push(ev({ kind: 'bail', to: p.id, name: b ? b.name : '', refueled, fuel }));
   }
 
   function startRound(events) {
@@ -210,8 +213,9 @@ export function createSmugglerMode(ctx) {
     }
   }
 
+  // Looks exactly like the civilian boat he took, even with his cover blown: the police only get
+  // the ring and arrow to go on, never a red boat.
   function fakeBoat(s) {
-    const exposed = exposedT > 0;
     return {
       id: stolen.id,
       x: s.x,
@@ -221,7 +225,7 @@ export function createSmugglerMode(ctx) {
       maxHp: stolen.maxHp,
       alive: true,
       kind: stolen.kind,
-      name: exposed ? `SMUGGLER ${s.name || ''}`.trim() : stolen.name,
+      name: stolen.name,
       live: stolen.live,
       len: stolen.len,
       beam: stolen.beam,
@@ -230,7 +234,6 @@ export function createSmugglerMode(ctx) {
       age: stolen.age,
       owner: '',
       sinkT: 0,
-      smuggler: exposed,
     };
   }
 
@@ -262,7 +265,8 @@ export function createSmugglerMode(ctx) {
     canFire: (p) => !p.role || p.role === 'smuggler',
     fireCooldown: (p) => (p.role === 'smuggler' ? SMUGGLER.rocketCool : null),
     canNet: (p) => !p.role || p.role === 'police',
-    netHits: (owner, q) => (!owner || !owner.role ? true : owner.role === 'police' && q.role === 'smuggler'),
+    // A smuggler in a stolen boat looks like any civilian, so nets don't catch him there.
+    netHits: (owner, q) => (!owner || !owner.role ? true : owner.role === 'police' && q.role === 'smuggler' && !q.disguise),
     canSee: (_viewer, q) => q.role !== 'smuggler' || visible(q),
     rocketHitsPlayer: (owner, q) => !!owner && owner.role === 'smuggler' && q.role === 'police',
     // One bazooka hit takes a cop out: the long cooldown is what keeps it fair.
@@ -348,7 +352,8 @@ export function createSmugglerMode(ctx) {
       if (s.alive && visible(s)) lastSeen = { x: s.x, z: s.z, t: tNow };
       if (s.alive) rams(s, events);
       if (s.alive && s.disguise && boardT < REFUEL_TIME) {
-        boardT += dt;
+        boardT = Math.min(REFUEL_TIME, boardT + dt);
+        s.fuel = Math.max(s.fuel ?? 1, boardFuel + ((1 - boardFuel) * boardT) / REFUEL_TIME);
         if (boardT >= REFUEL_TIME) {
           s.fuel = 1;
           events.push(ev({ kind: 'refuel', to: s.id }));
